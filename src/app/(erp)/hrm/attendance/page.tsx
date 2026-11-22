@@ -1,0 +1,432 @@
+"use client";
+
+import React, { useState } from "react";
+import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import ErpShell from "@/components/ErpShell";
+import ExportButtons from "@/components/ExportButtons";
+import ImportModal from "@/components/ImportModal";
+import { useToast } from "@/components/Providers";
+import { Plus, Upload, Check, Trash2, Laptop, X } from "lucide-react";
+
+export default function AttendancePage() {
+  const { toast } = useToast();
+  const qc = useQueryClient();
+  const [tab, setTab] = useState<"register" | "remote">("register");
+  const [modalOpen, setModalOpen] = useState(false);
+  const [remoteModal, setRemoteModal] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+
+  const today = new Date().toISOString().slice(0, 10);
+  const [form, setForm] = useState({
+    employeeId: "",
+    date: today,
+    status: "Present",
+    checkIn: "09:00",
+    checkOut: "17:00",
+    mode: "office",
+    remarks: "",
+  });
+
+  const [rForm, setRForm] = useState({
+    employeeId: "",
+    fromDate: today,
+    toDate: today,
+    location: "",
+    reason: "",
+  });
+
+  const { data: attData, isLoading } = useQuery({
+    queryKey: ["attendance"],
+    queryFn: async () => (await fetch("/api/hrm/attendance")).json(),
+  });
+
+  const { data: remoteData } = useQuery({
+    queryKey: ["attendance-remote"],
+    queryFn: async () => (await fetch("/api/hrm/attendance/remote")).json(),
+  });
+
+  const { data: empData } = useQuery<{ rows: Array<{ id: number; fullName: string; code: string; timeIn: string }> }>({
+    queryKey: ["employees-mini"],
+    queryFn: async () => (await fetch("/api/hrm/employees")).json(),
+  });
+
+  const saveAtt = useMutation({
+    mutationFn: async () => {
+      const res = await fetch("/api/hrm/attendance", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed");
+      return json;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["attendance"] });
+      toast("Attendance marked");
+      setModalOpen(false);
+    },
+    onError: (e) => toast((e as Error).message, "error"),
+  });
+
+  const saveRemote = useMutation({
+    mutationFn: async () => {
+      const res = await fetch("/api/hrm/attendance/remote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(rForm),
+      });
+      if (!res.ok) throw new Error("Failed");
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["attendance-remote"] });
+      toast("Remote work request submitted");
+      setRemoteModal(false);
+    },
+  });
+
+  const approveRemote = useMutation({
+    mutationFn: async ({ id, action }: { id: number; action: "approve" | "reject" }) => {
+      const res = await fetch("/api/hrm/attendance/remote", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, action }),
+      });
+      return res.json();
+    },
+    onSuccess: (json) => {
+      qc.invalidateQueries({ queryKey: ["attendance-remote"] });
+      qc.invalidateQueries({ queryKey: ["attendance"] });
+      toast(
+        json.daysMarked !== undefined
+          ? `Remote approved & ${json.daysMarked} weekday(s) auto-marked!`
+          : "Request updated"
+      );
+    },
+  });
+
+  const rows = attData?.rows || [];
+  const remotes = remoteData?.rows || [];
+
+  return (
+    <ErpShell
+      title="Attendance & Remote Work"
+      subtitle="Check-in/out with per-employee late indicator, remote auto-marking (weekends skipped) & CSV import"
+      actions={
+        <div className="flex gap-2">
+          <button
+            onClick={() => setImportOpen(true)}
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+          >
+            <Upload className="w-3.5 h-3.5" /> CSV Import
+          </button>
+          <button
+            onClick={() => setRemoteModal(true)}
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-emerald-700 text-emerald-800 bg-emerald-50 text-xs font-semibold"
+          >
+            <Laptop className="w-3.5 h-3.5" /> Remote Request
+          </button>
+          <button
+            onClick={() => setModalOpen(true)}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold"
+          >
+            <Plus className="w-4 h-4" /> Mark Attendance
+          </button>
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex rounded-xl bg-white border border-slate-200 p-1">
+            <button
+              onClick={() => setTab("register")}
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold ${
+                tab === "register" ? "bg-emerald-800 text-white" : "text-slate-600"
+              }`}
+            >
+              Attendance Register ({rows.length})
+            </button>
+            <button
+              onClick={() => setTab("remote")}
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold ${
+                tab === "remote" ? "bg-emerald-800 text-white" : "text-slate-600"
+              }`}
+            >
+              Remote Work Approvals ({remotes.length})
+            </button>
+          </div>
+          <ExportButtons
+            title="Attendance Register"
+            filename="attendance-register"
+            columns={[
+              { key: "employeeCode", label: "Code" },
+              { key: "employeeName", label: "Employee" },
+              { key: "date", label: "Date" },
+              { key: "status", label: "Status" },
+              { key: "checkIn", label: "Check In" },
+              { key: "checkOut", label: "Check Out" },
+              { key: "lateMinutes", label: "Late (min)" },
+              { key: "mode", label: "Mode" },
+            ]}
+            rows={rows}
+          />
+        </div>
+
+        {tab === "register" ? (
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            {isLoading ? (
+              <div className="p-8 text-center text-sm text-slate-500">Loading...</div>
+            ) : (
+              <div className="overflow-x-auto sticky-hscroll">
+                <table className="w-full text-xs text-left whitespace-nowrap">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+                    <tr>
+                      <th className="px-4 py-3">Employee</th>
+                      <th className="px-4 py-3">Date</th>
+                      <th className="px-4 py-3">Office Shift</th>
+                      <th className="px-4 py-3">Check In</th>
+                      <th className="px-4 py-3">Check Out</th>
+                      <th className="px-4 py-3">Late Indicator</th>
+                      <th className="px-4 py-3">Mode</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-4 py-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {rows.map((r: Record<string, unknown>) => (
+                      <tr key={String(r.id)} className="hover:bg-slate-50">
+                        <td className="px-4 py-3 font-semibold">
+                          {String(r.employeeName)} ({String(r.employeeCode)})
+                        </td>
+                        <td className="px-4 py-3">{String(r.date)}</td>
+                        <td className="px-4 py-3 text-slate-500">
+                          {String(r.officeTimeIn)} – {String(r.officeTimeOut)}
+                        </td>
+                        <td className="px-4 py-3 font-mono">{String(r.checkIn || "-")}</td>
+                        <td className="px-4 py-3 font-mono">{String(r.checkOut || "-")}</td>
+                        <td className="px-4 py-3">
+                          {Number(r.lateMinutes) > 0 ? (
+                            <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-bold text-[10px]">
+                              +{String(r.lateMinutes)} min late
+                            </span>
+                          ) : (
+                            <span className="text-emerald-700 font-semibold">On Time</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 capitalize">{String(r.mode)}</td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              r.status === "Present"
+                                ? "bg-emerald-100 text-emerald-800"
+                                : r.status === "Late"
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-rose-100 text-rose-800"
+                            }`}
+                          >
+                            {String(r.status)}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            onClick={async () => {
+                              await fetch(`/api/hrm/attendance/${r.id}`, { method: "DELETE" });
+                              qc.invalidateQueries({ queryKey: ["attendance"] });
+                            }}
+                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <table className="w-full text-xs text-left">
+              <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
+                <tr>
+                  <th className="px-4 py-3">Employee</th>
+                  <th className="px-4 py-3">Period</th>
+                  <th className="px-4 py-3">Location</th>
+                  <th className="px-4 py-3">Reason</th>
+                  <th className="px-4 py-3">Status</th>
+                  <th className="px-4 py-3 text-right">HR Approval</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {remotes.map((rm: { id: number; employeeName: string; fromDate: string; toDate: string; location: string; reason: string; status: string }) => (
+                  <tr key={rm.id}>
+                    <td className="px-4 py-3 font-semibold">{rm.employeeName}</td>
+                    <td className="px-4 py-3">{rm.fromDate} → {rm.toDate}</td>
+                    <td className="px-4 py-3">{rm.location}</td>
+                    <td className="px-4 py-3 text-slate-600">{rm.reason}</td>
+                    <td className="px-4 py-3 font-bold">{rm.status}</td>
+                    <td className="px-4 py-3 text-right">
+                      {rm.status === "Pending" && (
+                        <div className="inline-flex gap-1.5">
+                          <button
+                            onClick={() => approveRemote.mutate({ id: rm.id, action: "approve" })}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-emerald-800 text-white font-semibold"
+                          >
+                            <Check className="w-3 h-3" /> Approve & Auto-Mark
+                          </button>
+                          <button
+                            onClick={() => approveRemote.mutate({ id: rm.id, action: "reject" })}
+                            className="px-2.5 py-1 rounded bg-rose-100 text-rose-800 font-semibold"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Mark Attendance Modal */}
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveAtt.mutate();
+            }}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-slate-900">Mark Attendance</h3>
+              <button type="button" onClick={() => setModalOpen(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Employee *</label>
+              <select
+                required
+                value={form.employeeId}
+                onChange={(e) => setForm({ ...form, employeeId: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                <option value="">Select Employee...</option>
+                {(empData?.rows || []).map((em) => (
+                  <option key={em.id} value={String(em.id)}>
+                    {em.fullName} ({em.code} · In: {em.timeIn})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1">Date</label>
+                <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Status</label>
+                <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
+                  <option value="Present">Present</option>
+                  <option value="Late">Late</option>
+                  <option value="Absent">Absent (clears times)</option>
+                  <option value="Leave">Leave (clears times)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Check In</label>
+                <input type="text" value={form.checkIn} onChange={(e) => setForm({ ...form, checkIn: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Check Out</label>
+                <input type="text" value={form.checkOut} onChange={(e) => setForm({ ...form, checkOut: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+            </div>
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-bold">
+              Save Attendance
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Remote Request Modal */}
+      {remoteModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveRemote.mutate();
+            }}
+            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+          >
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-slate-900">Remote Work Request</h3>
+              <button type="button" onClick={() => setRemoteModal(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Employee *</label>
+              <select
+                required
+                value={rForm.employeeId}
+                onChange={(e) => setRForm({ ...rForm, employeeId: e.target.value })}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                <option value="">Select Employee...</option>
+                {(empData?.rows || []).map((em) => (
+                  <option key={em.id} value={String(em.id)}>{em.fullName}</option>
+                ))}
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1">From Date</label>
+                <input type="date" value={rForm.fromDate} onChange={(e) => setRForm({ ...rForm, fromDate: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">To Date</label>
+                <input type="date" value={rForm.toDate} onChange={(e) => setRForm({ ...rForm, toDate: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+              </div>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Location</label>
+              <input value={rForm.location} onChange={(e) => setRForm({ ...rForm, location: e.target.value })} placeholder="Field Camp / Home" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1">Reason</label>
+              <textarea rows={2} value={rForm.reason} onChange={(e) => setRForm({ ...rForm, reason: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <button type="submit" className="w-full py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-bold">
+              Submit Request
+            </button>
+          </form>
+        </div>
+      )}
+
+      <ImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Attendance"
+        templateColumns={[
+          { key: "employeeId", label: "Employee ID" },
+          { key: "date", label: "Date (YYYY-MM-DD)" },
+          { key: "status", label: "Status" },
+          { key: "checkIn", label: "Check In" },
+          { key: "checkOut", label: "Check Out" },
+        ]}
+        sampleRow={{ employeeId: 1, date: today, status: "Present", checkIn: "09:00", checkOut: "17:00" }}
+        onUpload={async (importRows) => {
+          await fetch("/api/hrm/attendance", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ importRows }),
+          });
+          qc.invalidateQueries({ queryKey: ["attendance"] });
+          toast("Bulk attendance imported");
+        }}
+      />
+    </ErpShell>
+  );
+}

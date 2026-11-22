@@ -1,0 +1,160 @@
+import { NextRequest, NextResponse } from "next/server";
+import { db } from "@/db";
+import { employeeLoans, employees } from "@/db/schema";
+import { requireAccess } from "@/lib/access";
+import { createVoucher, findAccountByCode } from "@/lib/posting";
+import { logAudit } from "@/lib/audit";
+import { desc, eq } from "drizzle-orm";
+
+export async function GET() {
+  const auth = await requireAccess("loans", "view");
+  if ("error" in auth) return auth.error;
+
+  const rows = await db
+    .select({
+      id: employeeLoans.id,
+      employeeId: employeeLoans.employeeId,
+      employeeName: employees.fullName,
+      employeeCode: employees.code,
+      employeeSalary: employees.salary,
+      amount: employeeLoans.amount,
+      installments: employeeLoans.installments,
+      startDate: employeeLoans.startDate,
+      monthlyDeduction: employeeLoans.monthlyDeduction,
+      paidAmount: employeeLoans.paidAmount,
+      remainingAmount: employeeLoans.remainingAmount,
+      status: employeeLoans.status,
+      approvedBy: employeeLoans.approvedBy,
+      approvedAt: employeeLoans.approvedAt,
+      voucherId: employeeLoans.voucherId,
+      voucherNo: employeeLoans.voucherNo,
+    })
+    .from(employeeLoans)
+    .innerJoin(employees, eq(employeeLoans.employeeId, employees.id))
+    .orderBy(desc(employeeLoans.id));
+
+  return NextResponse.json({ rows });
+}
+
+export async function POST(req: NextRequest) {
+  const auth = await requireAccess("loans", "create");
+  if ("error" in auth) return auth.error;
+
+  try {
+    const body = await req.json();
+    const empId = Number(body.employeeId);
+    const amount = Number(body.amount || 0);
+    const installments = Number(body.installments || 6);
+
+    const [emp] = await db.select().from(employees).where(eq(employees.id, empId)).limit(1);
+    if (!emp) {
+      return NextResponse.json({ error: "Employee not found" }, { status: 404 });
+    }
+
+    if (emp.status === "Probation") {
+      return NextResponse.json(
+        { error: "Policy violation: Employees on Probation are not eligible for staff loans." },
+        { status: 400 }
+      );
+    }
+
+    if (installments < 1 || installments > 12) {
+      return NextResponse.json(
+        { error: "Policy violation: Loan installments must be between 1 and 12 months." },
+        { status: 400 }
+      );
+    }
+
+    const activeLoans = await db
+      .select()
+      .from(employeeLoans)
+      .where(eq(employeeLoans.employeeId, empId));
+    const currentActive = activeLoans.filter((l) => l.status === "Active");
+
+    if (currentActive.length >= 2) {
+      return NextResponse.json(
+        { error: "Policy violation: Employee already has the maximum of 2 active loans." },
+        { status: 400 }
+      );
+    }
+
+    const salary = Number(emp.salary || 0);
+    const maxCap = salary * 3;
+    const existingRemaining = currentActive.reduce(
+      (s, l) => s + Number(l.remainingAmount || 0),
+      0
+    );
+
+    if (existingRemaining + amount > maxCap) {
+      return NextResponse.json(
+        {
+          error: `Policy violation: Combined loans (PKR ${(
+            existingRemaining + amount
+          ).toLocaleString()}) exceed the 3-month salary cap of PKR ${maxCap.toLocaleString()}.`,
+        },
+        { status: 400 }
+      );
+    }
+
+    const monthlyDeduction = Math.round((amount / installments) * 100) / 100;
+    const loanAcc = await findAccountByCode("1210");
+    const bankAcc = await findAccountByCode("1010");
+
+    let voucher = null;
+    if (loanAcc && bankAcc) {
+      voucher = await createVoucher({
+        voucherType: "BPV",
+        voucherDate: body.startDate || new Date().toISOString().slice(0, 10),
+        narration: `Staff loan disbursed to ${emp.fullName} (${installments} installments)`,
+        sourceModule: "loans",
+        createdBy: auth.user.fullName,
+        lines: [
+          {
+            accountId: loanAcc.id,
+            debit: amount,
+            credit: 0,
+            narration: `Employee loan to ${emp.fullName}`,
+          },
+          {
+            accountId: bankAcc.id,
+            debit: 0,
+            credit: amount,
+            narration: `Bank disbursement for staff loan`,
+          },
+        ],
+      });
+    }
+
+    const [created] = await db
+      .insert(employeeLoans)
+      .values({
+        employeeId: empId,
+        amount: amount.toFixed(2),
+        installments,
+        startDate: body.startDate || new Date().toISOString().slice(0, 10),
+        monthlyDeduction: monthlyDeduction.toFixed(2),
+        paidAmount: "0.00",
+        remainingAmount: amount.toFixed(2),
+        status: "Active",
+        approvedBy: auth.user.fullName,
+        approvedAt: new Date(),
+        voucherId: voucher?.id ?? null,
+        voucherNo: voucher?.voucherNo || "",
+      })
+      .returning();
+
+    await logAudit({
+      userId: auth.user.userId,
+      userName: auth.user.fullName,
+      module: "loans",
+      action: "create",
+      recordId: String(created.id),
+      summary: `Issued Loan PKR ${amount} to ${emp.fullName} (${installments} months)`,
+    });
+
+    return NextResponse.json({ row: created }, { status: 201 });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Failed to create loan";
+    return NextResponse.json({ error: msg }, { status: 400 });
+  }
+}

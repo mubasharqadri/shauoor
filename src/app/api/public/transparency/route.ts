@@ -1,0 +1,17 @@
+import { NextRequest, NextResponse } from "next/server";
+import { ensureSeeded } from "@/db/seed";
+import { computeFinancials } from "@/lib/financials";
+
+export async function GET(req: NextRequest) {
+  await ensureSeeded();
+  const yearParam = new URL(req.url).searchParams.get("year") || "all";
+  const fromDate = yearParam !== "all" ? `${yearParam}-01-01` : undefined;
+  const toDate = yearParam !== "all" ? `${yearParam}-12-31` : undefined;
+
+  const financials = await computeFinancials(fromDate, toDate);
+  return NextResponse.json({
+    year: yearParam,
+    incomeAndExpenditure: financials.incomeAndExpenditure,
+    balanceSheet: financials.balanceSheet,
+  });
+}
