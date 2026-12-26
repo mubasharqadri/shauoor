@@ -86,6 +86,7 @@ export default function AuditLogPage() {
         <ExportButtons
           title="Audit Compliance Log"
           filename="audit-log"
+          table="auditLogs"
           columns={[
             { key: "createdAt", label: "Timestamp" },
             { key: "userName", label: "User" },

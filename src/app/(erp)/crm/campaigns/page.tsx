@@ -9,6 +9,7 @@ const config: CrudPageConfig = {
   title: "CRM Campaigns",
   subtitle: "Plan fundraising drives, track targets vs raised amounts & link to public website",
   module: "campaigns",
+  tableKey: "campaigns",
   apiUrl: "/api/crm/campaigns",
   defaultValues: { type: "Event", status: "Active", featured: true },
   filterOptions: [

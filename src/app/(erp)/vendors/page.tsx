@@ -9,6 +9,7 @@ const config: CrudPageConfig = {
   title: "Vendors",
   subtitle: "Suppliers, contractors & service providers reconciled against Vendor Payable Control (2200)",
   module: "vendors",
+  tableKey: "vendors",
   apiUrl: "/api/vendors",
   defaultValues: { vendorType: "Supplier", openingBalance: "0", active: true },
   filterOptions: [{ key: "vendorType", label: "Type", options: VENDOR_TYPES }],

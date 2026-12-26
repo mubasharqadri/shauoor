@@ -73,6 +73,11 @@ export interface CrudPageConfig {
   title: string;
   subtitle?: string;
   module: string;
+  /**
+   * Table registry key (see `src/lib/table-schema.ts`). Drives the CSV import
+   * template and the exports so they contain **every** column of the table.
+   */
+  tableKey?: string;
   apiUrl: string;
   columns: ColumnDef[];
   sections: FormSection[];
@@ -603,6 +608,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
           <ExportButtons
             title={config.title}
             filename={config.title.toLowerCase().replace(/\s+/g, "-")}
+            table={config.tableKey}
             columns={exportCols}
             rows={rows}
             fetchRows={fetchAllRows}
@@ -940,6 +946,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
           open={importOpen}
           onClose={() => setImportOpen(false)}
           title={config.title}
+          table={config.tableKey}
           templateColumns={exportCols}
           sampleRow={config.importSample}
           onUpload={async (importRows) => {

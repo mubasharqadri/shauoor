@@ -16,6 +16,7 @@ const config: CrudPageConfig = {
   title: "Donors",
   subtitle: "Donor directory with cascading locations, portal credentials, CSV import & registration form print",
   module: "donors",
+  tableKey: "donors",
   apiUrl: "/api/donations/donors",
   personPrintKind: "Donor",
   membershipSuggestUrl: "/api/donations/donors/next-membership",

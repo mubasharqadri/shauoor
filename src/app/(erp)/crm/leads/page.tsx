@@ -20,6 +20,7 @@ export default function CrmLeadsPage() {
     title: "CRM Leads",
     subtitle: "Donor pipeline tracking from initial inquiry to conversion",
     module: "leads",
+    tableKey: "leads",
     apiUrl: "/api/crm/leads",
     defaultValues: { source: "Website", stage: "New" },
     filterOptions: [

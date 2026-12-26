@@ -182,6 +182,7 @@ export default function DisbursementsPage() {
           <ExportButtons
             title="Welfare Disbursements"
             filename="disbursements"
+            table="disbursementBatches"
             columns={exportCols}
             rows={rows as unknown as Record<string, unknown>[]}
             fetchRows={fetchAllRows}

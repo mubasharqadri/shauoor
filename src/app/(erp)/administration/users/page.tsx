@@ -16,6 +16,7 @@ export default function UsersPage() {
     title: "ERP Users",
     subtitle: "Manage staff credentials (SHA-256 hashed) & role assignments",
     module: "users",
+    tableKey: "users",
     apiUrl: "/api/admin/users",
     defaultValues: { active: true },
     columns: [
