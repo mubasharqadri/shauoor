@@ -7,6 +7,7 @@ import ExportButtons from "./ExportButtons";
 import Pagination from "./Pagination";
 import ImportModal from "./ImportModal";
 import CnicNadraInput from "./CnicNadraInput";
+import EntrySuccessActions from "./EntrySuccessActions";
 import AreaSelect from "./AreaSelect";
 import LookupSelect from "./LookupSelect";
 import { useToast } from "./Providers";
@@ -102,6 +103,9 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
   const [importOpen, setImportOpen] = useState(false);
   const [dupWarning, setDupWarning] = useState<string>("");
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  // Last saved record: keeps the entry form open with the "+ New / Print / PDF /
+  // Previous / Next" bar instead of bouncing the user back to the list.
+  const [savedRecord, setSavedRecord] = useState<Record<string, unknown> | null>(null);
 
   const {
     rows,
@@ -158,11 +162,18 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
       if (!res.ok) throw new Error(json.error || "Save failed");
       return json;
     },
-    onSuccess: () => {
+    onSuccess: (json: Record<string, unknown>, payload: Record<string, unknown>) => {
       queryClient.invalidateQueries({ queryKey: ["list", config.apiUrl] });
       queryClient.invalidateQueries({ queryKey: [config.apiUrl] });
       toast(editingId ? "Record updated successfully" : "Record created successfully");
-      setModalOpen(false);
+
+      // Stay on the entry screen: show the saved record with print/new/nav actions.
+      const saved = (json?.row as Record<string, unknown>) ?? payload;
+      setSavedRecord(saved);
+      if (saved && saved.id !== undefined && saved.id !== null && saved.id !== "") {
+        setEditingId(Number(saved.id));
+      }
+      setFormData((prev) => ({ ...prev, ...saved }));
     },
     onError: (err) => {
       toast(err instanceof Error ? err.message : "Save failed", "error");
@@ -190,6 +201,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
 
   const openCreate = () => {
     setEditingId(null);
+    setSavedRecord(null);
     setDupWarning("");
     setFormData({ ...(config.defaultValues || {}) });
     setModalOpen(true);
@@ -197,10 +209,51 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
 
   const openEdit = (row: Record<string, unknown>) => {
     setEditingId(Number(row.id));
+    setSavedRecord(null);
     setDupWarning("");
     setFormData({ ...row });
     setModalOpen(true);
   };
+
+  const closeModal = () => {
+    setModalOpen(false);
+    setSavedRecord(null);
+  };
+
+  /** Neighbouring records of the saved one, for the Previous / Next buttons. */
+  const savedIndex = savedRecord
+    ? rows.findIndex((row) => Number(row.id) === Number(savedRecord.id))
+    : -1;
+  const previousRow = savedIndex > 0 ? rows[savedIndex - 1] : null;
+  const nextRow =
+    savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null;
+
+  const openRowInForm = (row: Record<string, unknown>) => {
+    setEditingId(Number(row.id));
+    setDupWarning("");
+    setFormData({ ...row });
+    setSavedRecord(row);
+  };
+
+  /** Label / value pairs of the saved record, used by Print and PDF. */
+  const savedFields = savedRecord
+    ? config.sections
+        .flatMap((section) => section.fields)
+        .filter((field) => field.type !== "password" && field.type !== "photo")
+        .map((field) => {
+          const raw = savedRecord[field.key];
+          const value = Array.isArray(raw)
+            ? `${raw.length} item(s)`
+            : typeof raw === "boolean"
+            ? raw
+              ? "Yes"
+              : "No"
+            : raw === null || raw === undefined || raw === ""
+            ? "-"
+            : String(raw);
+          return { label: field.label, value };
+        })
+    : [];
 
   const handleSuggestMembership = async (fieldKey: string) => {
     if (!config.membershipSuggestUrl) return;
@@ -749,7 +802,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               e.preventDefault();
               saveMutation.mutate(formData);
             }}
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
+            className="entry-form bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
           >
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
@@ -757,20 +810,45 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               </h3>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeModal}
                 className="p-1.5 rounded-lg hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-6">
+            {savedRecord && (
+              <div className="px-4 pt-3">
+                <EntrySuccessActions
+                  title={`${config.title} ${String(savedRecord.id ?? "")}`}
+                  summary={`${config.title} #${String(savedRecord.id ?? "")} saved`}
+                  fields={savedFields}
+                  onNew={openCreate}
+                  onClose={closeModal}
+                  onPrint={
+                    config.personPrintKind
+                      ? () => handlePrintPerson(savedRecord)
+                      : undefined
+                  }
+                  onPrev={previousRow ? () => openRowInForm(previousRow) : undefined}
+                  onNext={nextRow ? () => openRowInForm(nextRow) : undefined}
+                  hasPrev={Boolean(previousRow)}
+                  hasNext={Boolean(nextRow)}
+                  position={
+                    savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined
+                  }
+                  busy={saveMutation.isPending}
+                />
+              </div>
+            )}
+
+            <div className="p-5 overflow-y-auto space-y-3">
               {config.sections.map((sec) => (
-                <div key={sec.title} className="space-y-3">
+                <div key={sec.title} className="space-y-2">
                   <div className="text-xs font-bold uppercase tracking-wider text-emerald-800 border-b border-emerald-100 pb-1.5">
                     {sec.title}
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1.5">
                     {sec.fields.map((field) => (
                       <div
                         key={field.key}
@@ -795,10 +873,10 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
             <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-2 bg-slate-50 rounded-b-2xl">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeModal}
                 className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Cancel
+                Close
               </button>
               <button
                 type="submit"

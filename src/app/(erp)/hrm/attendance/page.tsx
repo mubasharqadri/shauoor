@@ -9,6 +9,7 @@ import LookupSelect from "@/components/LookupSelect";
 import ImportModal from "@/components/ImportModal";
 import { useToast } from "@/components/Providers";
 import { useListQuery } from "@/hooks/use-list-query";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
 
 interface RemoteRequestRow {
   id: number;
@@ -77,6 +78,8 @@ export default function AttendancePage() {
     queryFn: async () => (await fetch("/api/hrm/attendance/remote")).json(),
   });
 
+  const [savedAtt, setSavedAtt] = useState<Record<string, unknown> | null>(null);
+
   const saveAtt = useMutation({
     mutationFn: async () => {
       const res = await fetch("/api/hrm/attendance", {
@@ -88,10 +91,19 @@ export default function AttendancePage() {
       if (!res.ok) throw new Error(json.error || "Failed");
       return json;
     },
-    onSuccess: () => {
+    onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["list"] });
       toast("Attendance marked");
-      setModalOpen(false);
+      // Stay in the form: print the marked attendance or enter the next one.
+      setSavedAtt(
+        (json?.row as Record<string, unknown>) ?? {
+          employeeId: form.employeeId,
+          date: form.date,
+          status: form.status,
+          checkIn: form.checkIn,
+          checkOut: form.checkOut,
+        }
+      );
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
@@ -112,6 +124,15 @@ export default function AttendancePage() {
       setRemoteModal(false);
     },
   });
+
+  const savedIndex = savedAtt
+    ? rows.findIndex((row) => Number(row.id) === Number(savedAtt.id))
+    : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
 
   const approveRemote = useMutation({
     mutationFn: async ({ id, action }: { id: number; action: "approve" | "reject" }) => {
@@ -348,12 +369,58 @@ export default function AttendancePage() {
               e.preventDefault();
               saveAtt.mutate();
             }}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl"
           >
             <div className="flex justify-between items-center">
               <h3 className="font-bold text-slate-900">Mark Attendance</h3>
-              <button type="button" onClick={() => setModalOpen(false)}><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSavedAtt(null);
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
+
+            {savedAtt && (
+              <EntrySuccessActions
+                title={`Attendance ${String(savedAtt.date ?? "")}`}
+                summary={`Attendance saved · ${String(savedAtt.status ?? "")}`}
+                fields={[
+                  { label: "Date", value: String(savedAtt.date ?? "") },
+                  { label: "Status", value: String(savedAtt.status ?? "") },
+                  { label: "Check In", value: String(savedAtt.checkIn ?? "") },
+                  { label: "Check Out", value: String(savedAtt.checkOut ?? "") },
+                  { label: "Late (min)", value: String(savedAtt.lateMinutes ?? "0") },
+                  { label: "Mode", value: String(savedAtt.mode ?? "office") },
+                  { label: "Remarks", value: String(savedAtt.remarks ?? "") },
+                ]}
+                onNew={() => {
+                  setSavedAtt(null);
+                  setForm({ ...form, employeeId: "", checkIn: "", checkOut: "" });
+                }}
+                onClose={() => {
+                  setModalOpen(false);
+                  setSavedAtt(null);
+                }}
+                onPrev={
+                  nav.previous
+                    ? () => setSavedAtt(nav.previous as Record<string, unknown>)
+                    : undefined
+                }
+                onNext={
+                  nav.next
+                    ? () => setSavedAtt(nav.next as Record<string, unknown>)
+                    : undefined
+                }
+                hasPrev={Boolean(nav.previous)}
+                hasNext={Boolean(nav.next)}
+                position={nav.position}
+                busy={saveAtt.isPending}
+              />
+            )}
             <div>
               <label className="block text-xs font-semibold mb-1">Employee *</label>
               <LookupSelect
@@ -365,7 +432,7 @@ export default function AttendancePage() {
                 emptyLabel="Clear employee"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
               <div>
                 <label className="block text-xs font-semibold mb-1">Date</label>
                 <input type="date" value={form.date} onChange={(e) => setForm({ ...form, date: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
@@ -403,7 +470,7 @@ export default function AttendancePage() {
               e.preventDefault();
               saveRemote.mutate();
             }}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl"
           >
             <div className="flex justify-between items-center">
               <h3 className="font-bold text-slate-900">Remote Work Request</h3>
@@ -420,7 +487,7 @@ export default function AttendancePage() {
                 emptyLabel="Clear employee"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
               <div>
                 <label className="block text-xs font-semibold mb-1">From Date</label>
                 <input type="date" value={rForm.fromDate} onChange={(e) => setRForm({ ...rForm, fromDate: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />

@@ -10,6 +10,7 @@ import VoucherViewDialog from "@/components/VoucherViewDialog";
 import { useToast } from "@/components/Providers";
 import { formatNum, printDisbursementA4 } from "@/lib/exports";
 import { useListQuery } from "@/hooks/use-list-query";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
 import {
   Plus,
   Search,
@@ -77,6 +78,8 @@ export default function DisbursementsPage() {
     ],
   });
 
+  const [savedBatch, setSavedBatch] = useState<Record<string, unknown> | null>(null);
+
   const {
     rows,
     total,
@@ -111,7 +114,8 @@ export default function DisbursementsPage() {
     onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["disbursements"] });
       toast(`Disbursement batch ${json.row.batchNo} created (Draft)`);
-      setModalOpen(false);
+      // Stay in the form so the batch can be printed straight away.
+      setSavedBatch((json?.row as Record<string, unknown>) ?? { ...form });
     },
     onError: (err) => toast((err as Error).message, "error"),
   });
@@ -153,6 +157,37 @@ export default function DisbursementsPage() {
     { key: "totalAmount", label: "Amount (PKR)" },
     { key: "status", label: "Status" },
   ];
+
+  const savedIndex = savedBatch
+    ? rows.findIndex((row) => row.id === Number(savedBatch.id))
+    : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
+  const fullSavedBatch = savedIndex >= 0 ? rows[savedIndex] : null;
+
+  const printSavedBatch = () => {
+    if (!fullSavedBatch) return;
+    printDisbursementA4({
+      batchNo: fullSavedBatch.batchNo,
+      title: fullSavedBatch.title,
+      batchDate: fullSavedBatch.batchDate,
+      programName: fullSavedBatch.programName,
+      voucherNo: fullSavedBatch.voucherNo,
+      status: fullSavedBatch.status,
+      totalAmount: Number(fullSavedBatch.totalAmount || 0),
+      lines: (fullSavedBatch.lines || []).map((line) => ({
+        receiptNo: line.receiptNo,
+        donorName: line.donorName,
+        doneeName: line.doneeName,
+        doneeCategory: line.doneeCategory,
+        programName: line.programName,
+        paidAmount: Number(line.paidAmount || 0),
+      })),
+    });
+  };
 
   return (
     <ErpShell
@@ -343,16 +378,84 @@ export default function DisbursementsPage() {
               e.preventDefault();
               createMutation.mutate();
             }}
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
+            className="entry-form bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
           >
             <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center">
               <h3 className="text-base font-bold text-slate-900">New Disbursement Batch</h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="p-1.5 rounded-lg hover:bg-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSavedBatch(null);
+                }}
+                className="p-1.5 rounded-lg hover:bg-slate-100"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-6 overflow-y-auto space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+
+            {savedBatch && (
+              <div className="px-4 pt-3">
+                <EntrySuccessActions
+                  title={`Disbursement batch ${String(savedBatch.batchNo ?? "")}`}
+                  summary={`Batch ${String(savedBatch.batchNo ?? "")} saved · ${String(savedBatch.status ?? "draft")}`}
+                  fields={[
+                    { label: "Batch No", value: String(savedBatch.batchNo ?? "") },
+                    { label: "Title", value: String(savedBatch.title ?? "") },
+                    { label: "Date", value: String(savedBatch.batchDate ?? "") },
+                    { label: "Program", value: String(savedBatch.programName ?? "") },
+                    { label: "Amount", value: formatNum(String(savedBatch.totalAmount ?? "0")) },
+                    { label: "Status", value: String(savedBatch.status ?? "") },
+                    { label: "Voucher No", value: String(savedBatch.voucherNo ?? "") },
+                  ]}
+                  onNew={() => {
+                    setSavedBatch(null);
+                    setForm({
+                      ...form,
+                      title: "",
+                      notes: "",
+                      lines: [
+                        {
+                          receiptId: "",
+                          receiptNo: "",
+                          receiptDate: "",
+                          donorId: "",
+                          donorName: "",
+                          doneeId: "",
+                          doneeName: "",
+                          doneeCategory: "",
+                          programName: "",
+                          paidAmount: "",
+                          remarks: "",
+                        },
+                      ],
+                    });
+                  }}
+                  onClose={() => {
+                    setModalOpen(false);
+                    setSavedBatch(null);
+                  }}
+                  onPrint={fullSavedBatch ? printSavedBatch : undefined}
+                  onPrev={
+                    nav.previous
+                      ? () => setSavedBatch(nav.previous as unknown as Record<string, unknown>)
+                      : undefined
+                  }
+                  onNext={
+                    nav.next
+                      ? () => setSavedBatch(nav.next as unknown as Record<string, unknown>)
+                      : undefined
+                  }
+                  hasPrev={Boolean(nav.previous)}
+                  hasNext={Boolean(nav.next)}
+                  position={nav.position}
+                  busy={createMutation.isPending}
+                />
+              </div>
+            )}
+
+            <div className="p-5 overflow-y-auto space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-1.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Batch Title *</label>
                   <input

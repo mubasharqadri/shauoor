@@ -138,7 +138,7 @@ export default function SetupLocationsPage() {
               event.preventDefault();
               createMut.mutate();
             }}
-            className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 space-y-3 h-fit"
+            className="entry-form lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 space-y-2 h-fit"
           >
             <h3 className="font-bold text-sm text-slate-900">Add to {currentTab.label}</h3>
 

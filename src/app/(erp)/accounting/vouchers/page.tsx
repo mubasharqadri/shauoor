@@ -8,9 +8,10 @@ import Pagination from "@/components/Pagination";
 import LookupSelect from "@/components/LookupSelect";
 import ImportModal from "@/components/ImportModal";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
 import { useToast } from "@/components/Providers";
 import { VOUCHER_TYPES } from "@/lib/options";
-import { formatNum, printVoucherA4 } from "@/lib/exports";
+import { exportPDF, formatNum, printVoucherA4 } from "@/lib/exports";
 import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
@@ -37,6 +38,75 @@ interface VoucherLineDraft {
   partnerName: string;
   costCenterId: string;
   analytical: Array<{ costCenterId: string; percentage: string }>;
+}
+
+const blankLine = (): VoucherLineDraft => ({
+  accountId: "",
+  debit: "",
+  credit: "",
+  narration: "",
+  partnerType: "",
+  partnerId: "",
+  partnerName: "",
+  costCenterId: "",
+  analytical: [],
+});
+
+const isBlankLine = (line: VoucherLineDraft) =>
+  !line.accountId &&
+  !line.debit &&
+  !line.credit &&
+  !line.costCenterId &&
+  !line.partnerType &&
+  !line.partnerId &&
+  line.analytical.length === 0;
+
+function keepFirstTwo(lines: VoucherLineDraft[]): VoucherLineDraft[] {
+  const out = lines.filter((line, index) => index < 2 || !isBlankLine(line));
+  while (out.length < 2) out.push(blankLine());
+  return out;
+}
+
+/**
+ * Line behaviour while entering a voucher:
+ *  · two lines are always available (double entry),
+ *  · leaving a filled line adds the next line automatically, so a third (and
+ *    fourth…) line appears as soon as the previous one has content,
+ *  · leaving a line empty removes it again, so skipped lines never pile up.
+ */
+function afterLineBlur(
+  lines: VoucherLineDraft[],
+  index: number
+): VoucherLineDraft[] {
+  const line = lines[index];
+  if (!line) return keepFirstTwo(lines);
+  if (isBlankLine(line)) {
+    if (lines.length <= 2) return keepFirstTwo(lines);
+    return keepFirstTwo(lines.filter((_, i) => i !== index));
+  }
+  if (index === lines.length - 1) return [...lines, blankLine()];
+  return keepFirstTwo(lines);
+}
+
+/** Voucher prepared for printing / PDF export. */
+interface SavedVoucher {
+  id: number;
+  voucherNo: string;
+  voucherType: string;
+  voucherDate: string;
+  narration: string;
+  totalDebit: number;
+  totalCredit: number;
+  status: string;
+  lines: Array<{
+    accountCode: string;
+    accountName: string;
+    debit: number;
+    credit: number;
+    narration: string;
+    partnerName?: string;
+    analyticalText?: string;
+  }>;
 }
 
 interface VoucherLineRow {
@@ -69,10 +139,8 @@ export default function VouchersPage() {
   const [voucherType, setVoucherType] = useState("JV");
   const [voucherDate, setVoucherDate] = useState(new Date().toISOString().slice(0, 10));
   const [narration, setNarration] = useState("");
-  const [lines, setLines] = useState<VoucherLineDraft[]>([
-    { accountId: "", debit: "", credit: "", narration: "", partnerType: "", partnerId: "", partnerName: "", costCenterId: "", analytical: [] },
-    { accountId: "", debit: "", credit: "", narration: "", partnerType: "", partnerId: "", partnerName: "", costCenterId: "", analytical: [] },
-  ]);
+  const [lines, setLines] = useState<VoucherLineDraft[]>([blankLine(), blankLine()]);
+  const [savedVoucher, setSavedVoucher] = useState<SavedVoucher | null>(null);
 
   const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
   const [editModal, setEditModal] = useState<{ id: number; voucherNo: string; voucherDate: string; narration: string } | null>(null);
@@ -114,23 +182,28 @@ export default function VouchersPage() {
         voucherType,
         voucherDate,
         narration,
-        lines: lines.map((l) => ({
-          accountId: Number(l.accountId),
-          debit: Number(l.debit || 0),
-          credit: Number(l.credit || 0),
-          narration: l.narration || narration,
-          partnerType: l.partnerType,
-          partnerId: l.partnerId ? Number(l.partnerId) : null,
-          partnerName: l.partnerName,
-          costCenterId: l.costCenterId ? Number(l.costCenterId) : null,
-          analytical:
-            l.analytical.length > 0
-              ? l.analytical.map((a) => ({
-                  costCenterId: Number(a.costCenterId),
-                  percentage: Number(a.percentage),
-                }))
-              : undefined,
-        })),
+        // Blank helper lines are never posted; only real debit/credit lines go in.
+        lines: lines
+          .filter((l) => l.accountId && (Number(l.debit) > 0 || Number(l.credit) > 0))
+          .map((l) => ({
+            accountId: Number(l.accountId),
+            debit: Number(l.debit || 0),
+            credit: Number(l.credit || 0),
+            narration: l.narration || narration,
+            partnerType: l.partnerType,
+            partnerId: l.partnerId ? Number(l.partnerId) : null,
+            partnerName: l.partnerName,
+            costCenterId: l.costCenterId ? Number(l.costCenterId) : null,
+            analytical:
+              l.analytical.filter((a) => a.costCenterId).length > 0
+                ? l.analytical
+                    .filter((a) => a.costCenterId)
+                    .map((a) => ({
+                      costCenterId: Number(a.costCenterId),
+                      percentage: Number(a.percentage),
+                    }))
+                : undefined,
+          })),
       };
       const res = await fetch("/api/accounting/vouchers", {
         method: "POST",
@@ -144,7 +217,47 @@ export default function VouchersPage() {
     onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["vouchers"] });
       toast(`Voucher ${json.row.voucherNo} posted!`);
-      setWizardStep(0);
+
+      // Keep the entry screen open so the voucher can be printed immediately.
+      const accountLabel = (id: string) => {
+        const account = (accData?.rows || []).find((a) => String(a.id) === String(id));
+        return { code: account?.code || "", name: account?.name || "" };
+      };
+      const usedLines = lines.filter(
+        (line) => line.accountId && (Number(line.debit) > 0 || Number(line.credit) > 0)
+      );
+      setSavedVoucher({
+        id: Number(json.row.id ?? 0),
+        voucherNo: String(json.row.voucherNo ?? ""),
+        voucherType: String(json.row.voucherType ?? voucherType),
+        voucherDate: String(json.row.voucherDate ?? voucherDate),
+        narration: String(json.row.narration ?? narration),
+        totalDebit,
+        totalCredit,
+        status: String(json.row.status ?? "posted"),
+        lines: usedLines.map((line) => {
+          const account = accountLabel(line.accountId);
+          return {
+            accountCode: account.code,
+            accountName: account.name,
+            debit: Number(line.debit || 0),
+            credit: Number(line.credit || 0),
+            narration: line.narration || narration,
+            partnerName: line.partnerName,
+            analyticalText:
+              line.analytical.length > 0
+                ? line.analytical
+                    .map((a) => {
+                      const cc = (accData?.rows || []).find(
+                        (item) => String(item.id) === String(a.costCenterId)
+                      );
+                      return `${cc?.name ?? "Cost center"} (${a.percentage}%)`;
+                    })
+                    .join(", ")
+                : "",
+          };
+        }),
+      });
     },
     onError: (err) => toast((err as Error).message, "error"),
   });
@@ -171,12 +284,87 @@ export default function VouchersPage() {
   const openWizard = () => {
     setVoucherDate(new Date().toISOString().slice(0, 10));
     setNarration("");
-    setLines([
-      { accountId: "", debit: "", credit: "", narration: "", partnerType: "", partnerId: "", partnerName: "", costCenterId: "", analytical: [] },
-      { accountId: "", debit: "", credit: "", narration: "", partnerType: "", partnerId: "", partnerName: "", costCenterId: "", analytical: [] },
-    ]);
+    setLines([blankLine(), blankLine()]);
+    setSavedVoucher(null);
     setWizardStep(1);
   };
+
+  /** Starts the next voucher without leaving the entry screen. */
+  const startNewVoucher = () => {
+    setVoucherDate(new Date().toISOString().slice(0, 10));
+    setNarration("");
+    setLines([blankLine(), blankLine()]);
+    setSavedVoucher(null);
+    setWizardStep(2);
+  };
+
+  const closeWizard = () => {
+    setWizardStep(0);
+    setSavedVoucher(null);
+  };
+
+  /** Converts a list row into the shape used by the success bar. */
+  const toSavedVoucher = (row: VoucherListRow): SavedVoucher => ({
+    id: row.id,
+    voucherNo: row.voucherNo,
+    voucherType: row.voucherType,
+    voucherDate: row.voucherDate,
+    narration: row.narration,
+    totalDebit: Number(row.totalDebit || 0),
+    totalCredit: Number(row.totalCredit || 0),
+    status: row.status,
+    lines: (row.lines || []).map((l) => ({
+      accountCode: l.accountCode,
+      accountName: l.accountName,
+      debit: Number(l.debit || 0),
+      credit: Number(l.credit || 0),
+      narration: l.narration || "",
+      partnerName: l.partnerName,
+      analyticalText:
+        l.analytical && l.analytical.length > 0
+          ? l.analytical.map((a) => `${a.costCenterName} (${a.percentage}%)`).join(", ")
+          : l.costCenterName || "",
+    })),
+  });
+
+  const savedIndex = savedVoucher
+    ? rows.findIndex((row) => row.id === savedVoucher.id)
+    : -1;
+  const previousVoucher = savedIndex > 0 ? rows[savedIndex - 1] : null;
+  const nextVoucher =
+    savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null;
+
+  const printSavedVoucher = (voucher: SavedVoucher) =>
+    printVoucherA4({
+      voucherNo: voucher.voucherNo,
+      voucherType: voucher.voucherType,
+      voucherDate: voucher.voucherDate,
+      narration: voucher.narration,
+      totalDebit: voucher.totalDebit,
+      totalCredit: voucher.totalCredit,
+      status: voucher.status,
+      lines: voucher.lines,
+    });
+
+  const pdfSavedVoucher = (voucher: SavedVoucher) =>
+    exportPDF(
+      `Voucher ${voucher.voucherNo}`,
+      [
+        { key: "account", label: "Account" },
+        { key: "debit", label: "Debit" },
+        { key: "credit", label: "Credit" },
+        { key: "narration", label: "Narration" },
+        { key: "analytical", label: "Analytical Distribution" },
+      ],
+      voucher.lines.map((line) => ({
+        account: `${line.accountCode} — ${line.accountName}`,
+        debit: line.debit || "",
+        credit: line.credit || "",
+        narration: line.narration || voucher.narration,
+        analytical: line.analyticalText || "",
+      })),
+      "portrait"
+    );
 
   return (
     <ErpShell
@@ -411,12 +599,14 @@ export default function VouchersPage() {
               e.preventDefault();
               postMut.mutate();
             }}
-            className="bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-6xl w-full max-h-[92vh] flex flex-col shadow-xl"
           >
-            <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center">
+            <div className="px-5 py-3 border-b border-slate-200 flex justify-between items-center gap-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  Step 2: Enter {voucherType} Double-Entry Voucher
+                  {savedVoucher
+                    ? `Voucher ${savedVoucher.voucherNo}`
+                    : `Enter ${voucherType} Double-Entry Voucher`}
                 </h3>
                 <button
                   type="button"
@@ -426,36 +616,121 @@ export default function VouchersPage() {
                   ← Change Voucher Type
                 </button>
               </div>
-              <button type="button" onClick={() => setWizardStep(0)}><X className="w-4 h-4" /></button>
+              <button type="button" onClick={closeWizard}>
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-4">
-              <div className="grid sm:grid-cols-3 gap-4">
+            <div className="px-5 py-3 space-y-3 overflow-y-auto">
+              {savedVoucher && (
+                <EntrySuccessActions
+                  title={`Voucher ${savedVoucher.voucherNo}`}
+                  summary={`${savedVoucher.voucherType} ${savedVoucher.voucherNo} ${
+                    savedVoucher.status === "posted" ? "posted" : savedVoucher.status
+                  } · ${formatNum(savedVoucher.totalDebit)} PKR`}
+                  fields={[
+                    { label: "Voucher No", value: savedVoucher.voucherNo },
+                    { label: "Type", value: savedVoucher.voucherType },
+                    { label: "Date", value: savedVoucher.voucherDate },
+                    { label: "Narration", value: savedVoucher.narration },
+                    { label: "Total Debit", value: formatNum(savedVoucher.totalDebit) },
+                    { label: "Total Credit", value: formatNum(savedVoucher.totalCredit) },
+                    { label: "Status", value: savedVoucher.status },
+                  ]}
+                  onNew={startNewVoucher}
+                  onClose={closeWizard}
+                  onPrint={() => printSavedVoucher(savedVoucher)}
+                  onPdf={() => pdfSavedVoucher(savedVoucher)}
+                  onPrev={
+                    previousVoucher
+                      ? () => setSavedVoucher(toSavedVoucher(previousVoucher))
+                      : undefined
+                  }
+                  onNext={
+                    nextVoucher
+                      ? () => setSavedVoucher(toSavedVoucher(nextVoucher))
+                      : undefined
+                  }
+                  hasPrev={Boolean(previousVoucher)}
+                  hasNext={Boolean(nextVoucher)}
+                  position={
+                    savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined
+                  }
+                  busy={postMut.isPending}
+                />
+              )}
+
+              {/* Header fields — one compact ruled line each */}
+              <div className="grid sm:grid-cols-4 gap-x-3 gap-y-1.5">
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Voucher Date *</label>
-                  <input type="date" required value={voucherDate} onChange={(e) => setVoucherDate(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                  <label className="block text-[11px] font-semibold text-slate-600">
+                    Voucher Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={voucherDate}
+                    onChange={(e) => setVoucherDate(e.target.value)}
+                    className="w-full text-sm"
+                  />
                 </div>
-                <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold mb-1">Master Narration</label>
-                  <input value={narration} onChange={(e) => setNarration(e.target.value)} placeholder="Describe transaction..." className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+                <div className="sm:col-span-3">
+                  <label className="block text-[11px] font-semibold text-slate-600">
+                    Master Narration
+                  </label>
+                  <input
+                    value={narration}
+                    onChange={(e) => setNarration(e.target.value)}
+                    placeholder="Describe transaction..."
+                    className="w-full text-sm"
+                  />
                 </div>
               </div>
 
-              <div className="space-y-3">
-                {lines.map((line, idx) => (
-                  <div key={idx} className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
-                    <div className="grid sm:grid-cols-12 gap-2 items-end">
-                      <div className="sm:col-span-4">
-                        <label className="block text-[11px] font-semibold mb-1">Account (Grouped by Type) *</label>
+              {/* Entry lines — everything for one entry on a single ruled row */}
+              <div className="grid grid-cols-12 gap-x-2 text-[10px] font-bold uppercase tracking-wide text-slate-500 border-b border-slate-300 pb-1">
+                <div className="col-span-12 sm:col-span-3">Account</div>
+                <div className="col-span-4 sm:col-span-1 text-right">Debit</div>
+                <div className="col-span-4 sm:col-span-1 text-right">Credit</div>
+                <div className="col-span-4 sm:col-span-2">Cost Center</div>
+                <div className="hidden sm:block sm:col-span-2">Partner</div>
+                <div className="hidden sm:block sm:col-span-2">Analytical Split</div>
+                <div className="hidden sm:block sm:col-span-1" />
+              </div>
+
+              <div>
+                {lines.map((line, idx) => {
+                  const canRemove = lines.length > 2 && !isBlankLine(line);
+                  const update = (patch: Partial<VoucherLineDraft>) => {
+                    const next = [...lines];
+                    next[idx] = { ...next[idx], ...patch };
+                    setLines(next);
+                  };
+                  const handleRowBlur = (
+                    event: React.FocusEvent<HTMLDivElement>
+                  ) => {
+                    // Only act when focus really left this entry line.
+                    if (
+                      event.currentTarget.contains(
+                        event.relatedTarget as Node | null
+                      )
+                    ) {
+                      return;
+                    }
+                    setLines(afterLineBlur(lines, idx));
+                  };
+                  return (
+                    <div
+                      key={idx}
+                      onBlur={handleRowBlur}
+                      className="grid grid-cols-12 gap-x-2 gap-y-1 items-start entry-lines-row py-1"
+                    >
+                      <div className="col-span-12 sm:col-span-3">
                         <select
-                          required
+                          required={!isBlankLine(line)}
                           value={line.accountId}
-                          onChange={(e) => {
-                            const next = [...lines];
-                            next[idx].accountId = e.target.value;
-                            setLines(next);
-                          }}
-                          className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white"
+                          onChange={(e) => update({ accountId: e.target.value })}
+                          className="w-full text-xs bg-white"
                         >
                           <option value="">Select Account...</option>
                           {accountsByType.map((grp) => (
@@ -469,197 +744,205 @@ export default function VouchersPage() {
                           ))}
                         </select>
                       </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-[11px] font-semibold mb-1">Debit (PKR)</label>
+
+                      <div className="col-span-4 sm:col-span-1">
                         <input
                           type="number"
                           min={0}
                           step="0.01"
                           value={line.debit}
-                          onChange={(e) => {
-                            const next = [...lines];
-                            next[idx].debit = e.target.value;
-                            if (Number(e.target.value) > 0) next[idx].credit = "";
-                            setLines(next);
-                          }}
-                          className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono"
+                          onChange={(e) =>
+                            update({
+                              debit: e.target.value,
+                              credit: Number(e.target.value) > 0 ? "" : line.credit,
+                            })
+                          }
+                          className="w-full text-xs font-mono text-right"
+                          placeholder="0"
                         />
                       </div>
-                      <div className="sm:col-span-2">
-                        <label className="block text-[11px] font-semibold mb-1">Credit (PKR)</label>
+
+                      <div className="col-span-4 sm:col-span-1">
                         <input
                           type="number"
                           min={0}
                           step="0.01"
                           value={line.credit}
-                          onChange={(e) => {
-                            const next = [...lines];
-                            next[idx].credit = e.target.value;
-                            if (Number(e.target.value) > 0) next[idx].debit = "";
-                            setLines(next);
-                          }}
-                          className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs font-mono"
+                          onChange={(e) =>
+                            update({
+                              credit: e.target.value,
+                              debit: Number(e.target.value) > 0 ? "" : line.debit,
+                            })
+                          }
+                          className="w-full text-xs font-mono text-right"
+                          placeholder="0"
                         />
                       </div>
-                      <div className="sm:col-span-3">
-                        <label className="block text-[11px] font-semibold mb-1">Cost Center</label>
+
+                      <div className="col-span-4 sm:col-span-2">
                         <LookupSelect
                           entity="costCenters"
                           value={line.costCenterId}
-                          onChange={(value) => {
-                            const next = [...lines];
-                            next[idx].costCenterId = value;
-                            setLines(next);
-                          }}
-                          placeholder="None / Split Below"
-                          emptyLabel="None / Split Below"
-                          className="[&>button]:text-xs [&>button]:py-1.5"
+                          onChange={(value) => update({ costCenterId: value })}
+                          placeholder="None"
+                          emptyLabel="None"
+                          className="[&>button]:text-xs [&>button]:py-0.5"
                         />
                       </div>
-                      <div className="sm:col-span-1 text-right">
-                        {lines.length > 2 && (
+
+                      <div className="col-span-4 sm:col-span-2">
+                        <select
+                          value={line.partnerType}
+                          onChange={(e) =>
+                            update({
+                              partnerType: e.target.value,
+                              partnerId: "",
+                              partnerName: "",
+                            })
+                          }
+                          className="w-full text-[11px] bg-white"
+                        >
+                          <option value="">No Partner</option>
+                          <option value="donor">Donor</option>
+                          <option value="donee">Donee</option>
+                          <option value="vendor">Vendor</option>
+                        </select>
+                        {line.partnerType && (
+                          <LookupSelect
+                            entity={`${line.partnerType}s`}
+                            value={line.partnerId}
+                            onChange={(value) => update({ partnerId: value })}
+                            onSelect={(option) =>
+                              update({ partnerName: option?.label || "" })
+                            }
+                            placeholder={`Search ${line.partnerType}...`}
+                            emptyLabel={`No ${line.partnerType}`}
+                            className="mt-0.5 [&>button]:text-[11px] [&>button]:py-0.5"
+                          />
+                        )}
+                      </div>
+
+                      <div className="col-span-8 sm:col-span-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {line.analytical.map((a, aIdx) => (
+                            <span
+                              key={aIdx}
+                              className="inline-flex items-center gap-0.5 rounded-md border border-amber-200 bg-amber-50/70 pl-1 pr-0.5 py-0.5"
+                            >
+                              <LookupSelect
+                                entity="costCenters"
+                                value={a.costCenterId}
+                                onChange={(value) => {
+                                  const next = [...lines];
+                                  const analytical = [...next[idx].analytical];
+                                  analytical[aIdx] = { ...analytical[aIdx], costCenterId: value };
+                                  next[idx] = { ...next[idx], analytical };
+                                  setLines(next);
+                                }}
+                                placeholder="Cost center"
+                                emptyLabel="None"
+                                allowClear={false}
+                                className="w-24 [&>button]:text-[10px] [&>button]:py-0.5"
+                              />
+                              <input
+                                type="number"
+                                value={a.percentage}
+                                onChange={(e) => {
+                                  const next = [...lines];
+                                  const analytical = [...next[idx].analytical];
+                                  analytical[aIdx] = {
+                                    ...analytical[aIdx],
+                                    percentage: e.target.value,
+                                  };
+                                  next[idx] = { ...next[idx], analytical };
+                                  setLines(next);
+                                }}
+                                className="w-9 text-[10px] text-right font-mono"
+                                placeholder="%"
+                              />
+                              <span className="text-[10px] text-amber-800">%</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...lines];
+                                  next[idx] = {
+                                    ...next[idx],
+                                    analytical: next[idx].analytical.filter(
+                                      (_, j) => j !== aIdx
+                                    ),
+                                  };
+                                  setLines(next);
+                                }}
+                                className="text-rose-600 px-0.5"
+                                title="Remove split"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
                           <button
                             type="button"
-                            onClick={() => setLines(lines.filter((_, i) => i !== idx))}
-                            className="p-1.5 text-rose-600"
+                            onClick={() =>
+                              update({
+                                analytical: [
+                                  ...line.analytical,
+                                  { costCenterId: "", percentage: "50" },
+                                ],
+                              })
+                            }
+                            className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-amber-800 hover:underline"
+                            title="Add analytical distribution split"
                           >
-                            <X className="w-4 h-4" />
+                            <PieChart className="w-3 h-3" /> Split
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="col-span-4 sm:col-span-1 text-right">
+                        {canRemove && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLines(keepFirstTwo(lines.filter((_, i) => i !== idx)))
+                            }
+                            className="p-1 text-rose-600"
+                            title="Remove this line"
+                          >
+                            <X className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>
                     </div>
-
-                    {/* Partner Subledger & Analytical Split */}
-                    <div className="grid sm:grid-cols-12 gap-2 items-center pt-1">
-                      <div className="sm:col-span-3">
-                        <select
-                          value={line.partnerType}
-                          onChange={(e) => {
-                            const next = [...lines];
-                            next[idx].partnerType = e.target.value;
-                            next[idx].partnerId = "";
-                            next[idx].partnerName = "";
-                            setLines(next);
-                          }}
-                          className="w-full rounded border border-slate-200 px-2 py-1 text-[11px] bg-white"
-                        >
-                          <option value="">No Partner Subledger</option>
-                          <option value="donor">Donor Subledger</option>
-                          <option value="donee">Donee Subledger</option>
-                          <option value="vendor">Vendor Subledger</option>
-                        </select>
-                      </div>
-                      {line.partnerType && (
-                        <div className="sm:col-span-4">
-                          <LookupSelect
-                            entity={`${line.partnerType}s`}
-                            value={line.partnerId}
-                            onChange={(value) => {
-                              const next = [...lines];
-                              next[idx].partnerId = value;
-                              setLines(next);
-                            }}
-                            onSelect={(option) => {
-                              const next = [...lines];
-                              next[idx].partnerName = option?.label || "";
-                              setLines(next);
-                            }}
-                            placeholder={`Search ${line.partnerType}...`}
-                            emptyLabel={`No ${line.partnerType} subledger`}
-                          />
-                        </div>
-                      )}
-                      <div className="sm:col-span-5 flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const next = [...lines];
-                            next[idx].analytical = [
-                              ...next[idx].analytical,
-                              { costCenterId: "", percentage: "50" },
-                            ];
-                            setLines(next);
-                          }}
-                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 hover:underline"
-                        >
-                          <PieChart className="w-3 h-3" /> + Analytical Split %
-                        </button>
-                      </div>
-                    </div>
-
-                    {line.analytical.length > 0 && (
-                      <div className="pl-4 border-l-2 border-amber-300 space-y-1">
-                        {line.analytical.map((a, aIdx) => (
-                          <div key={aIdx} className="flex gap-2 items-center">
-                            <LookupSelect
-                              entity="costCenters"
-                              value={a.costCenterId}
-                              onChange={(value) => {
-                                const next = [...lines];
-                                next[idx].analytical[aIdx].costCenterId = value;
-                                setLines(next);
-                              }}
-                              placeholder="Cost center..."
-                              emptyLabel="No cost center"
-                              allowClear={false}
-                              className="flex-1"
-                            />
-                            <input
-                              type="number"
-                              value={a.percentage}
-                              onChange={(e) => {
-                                const next = [...lines];
-                                next[idx].analytical[aIdx].percentage = e.target.value;
-                                setLines(next);
-                              }}
-                              className="w-20 rounded border px-2 py-1 text-[11px]"
-                              placeholder="%"
-                            />
-                            <span className="text-[11px] text-slate-500">%</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const next = [...lines];
-                                next[idx].analytical = next[idx].analytical.filter((_, j) => j !== aIdx);
-                                setLines(next);
-                              }}
-                              className="text-rose-600 text-xs"
-                            >
-                              ×
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setLines([
-                      ...lines,
-                      { accountId: "", debit: "", credit: "", narration: "", partnerType: "", partnerId: "", partnerName: "", costCenterId: "", analytical: [] },
-                    ])
-                  }
-                  className="text-xs font-semibold text-emerald-800 hover:underline"
-                >
-                  + Add Voucher Line
-                </button>
+                  );
+                })}
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-slate-200 bg-slate-50 rounded-b-2xl flex flex-wrap justify-between items-center gap-3">
-              <div className="flex gap-6 text-xs font-mono">
-                <span>Total Debit: <strong>{formatNum(totalDebit)}</strong></span>
-                <span>Total Credit: <strong>{formatNum(totalCredit)}</strong></span>
-                <span className={isBalanced ? "text-emerald-700 font-bold" : "text-rose-600 font-bold"}>
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 rounded-b-2xl flex flex-wrap justify-between items-center gap-3">
+              <div className="flex gap-5 text-xs font-mono">
+                <span>
+                  Debit: <strong>{formatNum(totalDebit)}</strong>
+                </span>
+                <span>
+                  Credit: <strong>{formatNum(totalCredit)}</strong>
+                </span>
+                <span
+                  className={
+                    isBalanced
+                      ? "text-emerald-700 font-bold"
+                      : "text-rose-600 font-bold"
+                  }
+                >
                   Difference: {formatNum(diff)} {isBalanced ? "✓ Balanced" : "(Must equal 0)"}
                 </span>
               </div>
               <div className="flex gap-2">
-                <button type="button" onClick={() => setWizardStep(0)} className="px-4 py-2 rounded-lg border bg-white text-xs font-semibold">
-                  Cancel
+                <button
+                  type="button"
+                  onClick={closeWizard}
+                  className="px-4 py-2 rounded-lg border bg-white text-xs font-semibold"
+                >
+                  Close
                 </button>
                 <button
                   type="submit"

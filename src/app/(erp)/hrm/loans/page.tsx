@@ -11,6 +11,7 @@ import { formatNum } from "@/lib/exports";
 import { Plus, X, Trash2 } from "lucide-react";
 import { useListQuery } from "@/hooks/use-list-query";
 import { readJson } from "@/lib/http";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
 
 interface LoanListRow {
   id: number;
@@ -29,6 +30,7 @@ export default function LoansPage() {
   const qc = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
   const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
+  const [saved, setSaved] = useState<Record<string, unknown> | null>(null);
   const [form, setForm] = useState({
     employeeId: "",
     amount: "",
@@ -63,11 +65,19 @@ export default function LoansPage() {
     onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["list"] });
       toast(`Loan issued! Voucher: ${json.row?.voucherNo || ""}`);
-      setModalOpen(false);
+      // Stay in the form with print / new / navigation actions.
+      setSaved((json?.row as Record<string, unknown>) ?? { ...form, voucherNo: "" });
     },
     onError: (err) => toast((err as Error).message, "error"),
   });
 
+
+  const savedIndex = saved ? rows.findIndex((row) => row.id === Number(saved.id)) : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
 
   return (
     <ErpShell
@@ -160,12 +170,55 @@ export default function LoansPage() {
               e.preventDefault();
               createMut.mutate();
             }}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl"
           >
             <div className="flex justify-between items-center">
               <h3 className="font-bold text-slate-900">Issue Employee Loan</h3>
-              <button type="button" onClick={() => setModalOpen(false)}><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSaved(null);
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
+
+            {saved && (
+              <EntrySuccessActions
+                title={`Staff loan ${saved.id ? `#${String(saved.id)}` : ""}`}
+                summary={`Loan issued · PKR ${formatNum(String(saved.amount ?? "0"))}`}
+                fields={[
+                  { label: "Loan ID", value: String(saved.id ?? "") },
+                  { label: "Amount", value: formatNum(String(saved.amount ?? "0")) },
+                  { label: "Installments", value: String(saved.installments ?? "") },
+                  { label: "Monthly Deduction", value: formatNum(String(saved.monthlyDeduction ?? "0")) },
+                  { label: "Remaining", value: formatNum(String(saved.remainingAmount ?? "0")) },
+                  { label: "Status", value: String(saved.status ?? "") },
+                  { label: "Voucher No", value: String(saved.voucherNo ?? "") },
+                ]}
+                onNew={() => {
+                  setSaved(null);
+                  setForm({
+                    employeeId: "",
+                    amount: "",
+                    installments: "6",
+                    startDate: new Date().toISOString().slice(0, 10),
+                  });
+                }}
+                onClose={() => {
+                  setModalOpen(false);
+                  setSaved(null);
+                }}
+                onPrev={nav.previous ? () => setSaved(nav.previous as unknown as Record<string, unknown>) : undefined}
+                onNext={nav.next ? () => setSaved(nav.next as unknown as Record<string, unknown>) : undefined}
+                hasPrev={Boolean(nav.previous)}
+                hasNext={Boolean(nav.next)}
+                position={nav.position}
+                busy={createMut.isPending}
+              />
+            )}
             <div>
               <label className="block text-xs font-semibold mb-1">Employee *</label>
               <LookupSelect
@@ -177,7 +230,7 @@ export default function LoansPage() {
                 emptyLabel="Clear employee"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
               <div>
                 <label className="block text-xs font-semibold mb-1">Amount (PKR) *</label>
                 <input type="number" required min={1000} value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />

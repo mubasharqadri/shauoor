@@ -11,6 +11,7 @@ import { MISSION_TYPES, MISSION_URGENCIES, MISSION_STATUSES } from "@/lib/option
 import { Plus, Search, Users, Eye, Trash2, X, Check } from "lucide-react";
 import AppImage from "@/components/AppImage";
 import { readJson } from "@/lib/http";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
 
 interface MissionRow {
   id: number;
@@ -119,6 +120,8 @@ export default function FieldMissionsPage() {
       ).json(),
   });
 
+  const [savedMission, setSavedMission] = useState<Record<string, unknown> | null>(null);
+
   const createMut = useMutation({
     mutationFn: async () => {
       const res = await fetch("/api/field/missions", {
@@ -130,10 +133,11 @@ export default function FieldMissionsPage() {
       if (!res.ok) throw new Error(json.error || "Failed");
       return json;
     },
-    onSuccess: () => {
+    onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["list"] });
       toast("Mission created!");
-      setModalOpen(false);
+      // Stay in the form so the mission can be printed / the next one entered.
+      setSavedMission((json?.row as Record<string, unknown>) ?? { ...form });
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
@@ -162,6 +166,15 @@ export default function FieldMissionsPage() {
   });
 
   const allVols = volsData?.rows ?? [];
+
+  const savedIndex = savedMission
+    ? rows.findIndex((row) => Number(row.id) === Number(savedMission.id))
+    : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
 
   return (
     <ErpShell
@@ -288,13 +301,62 @@ export default function FieldMissionsPage() {
               e.preventDefault();
               createMut.mutate();
             }}
-            className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-xl"
           >
             <div className="px-6 py-4 border-b flex justify-between items-center">
               <h3 className="font-bold text-slate-900">Create Field Mission</h3>
-              <button type="button" onClick={() => setModalOpen(false)}><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSavedMission(null);
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <div className="p-6 overflow-y-auto grid sm:grid-cols-2 gap-4">
+
+            {savedMission && (
+              <div className="px-4 pt-3">
+                <EntrySuccessActions
+                  title={`Mission ${String(savedMission.missionNo ?? savedMission.title ?? "")}`}
+                  summary={`Mission saved · ${String(savedMission.status ?? "planned")}`}
+                  fields={[
+                    { label: "Mission No", value: String(savedMission.missionNo ?? "") },
+                    { label: "Title", value: String(savedMission.title ?? "") },
+                    { label: "Type", value: String(savedMission.missionType ?? "") },
+                    { label: "Status", value: String(savedMission.status ?? "") },
+                    { label: "Date", value: String(savedMission.missionDate ?? "") },
+                    { label: "Location", value: String(savedMission.location ?? "") },
+                    { label: "Volunteers", value: String(savedMission.volunteerCount ?? "") },
+                  ]}
+                  onNew={() => {
+                    setSavedMission(null);
+                    setForm({ ...form, title: "", description: "", notes: "" });
+                  }}
+                  onClose={() => {
+                    setModalOpen(false);
+                    setSavedMission(null);
+                  }}
+                  onPrev={
+                    nav.previous
+                      ? () => setSavedMission(nav.previous as unknown as Record<string, unknown>)
+                      : undefined
+                  }
+                  onNext={
+                    nav.next
+                      ? () => setSavedMission(nav.next as unknown as Record<string, unknown>)
+                      : undefined
+                  }
+                  hasPrev={Boolean(nav.previous)}
+                  hasNext={Boolean(nav.next)}
+                  position={nav.position}
+                  busy={createMut.isPending}
+                />
+              </div>
+            )}
+
+            <div className="p-5 overflow-y-auto grid sm:grid-cols-2 gap-x-4 gap-y-1.5">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold mb-1">Mission Title *</label>
                 <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
