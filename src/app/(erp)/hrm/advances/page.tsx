@@ -11,6 +11,7 @@ import { formatNum } from "@/lib/exports";
 import { Plus, Check, X, Trash2 } from "lucide-react";
 import { useListQuery } from "@/hooks/use-list-query";
 import { readJson } from "@/lib/http";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
 
 interface AdvanceListRow {
   id: number;
@@ -29,6 +30,7 @@ export default function AdvancesPage() {
   const qc = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
   const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
+  const [saved, setSaved] = useState<Record<string, unknown> | null>(null);
   const [form, setForm] = useState({
     employeeId: "",
     advanceType: "Advance for the month",
@@ -61,10 +63,11 @@ export default function AdvancesPage() {
       if (!res.ok) throw new Error(json.error || "Policy rejected advance");
       return json;
     },
-    onSuccess: () => {
+    onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["list"] });
       toast("Advance request created");
-      setModalOpen(false);
+      // Stay in the form with print / new / navigation actions.
+      setSaved((json?.row as Record<string, unknown>) ?? { ...form });
     },
     onError: (err) => toast((err as Error).message, "error"),
   });
@@ -91,6 +94,13 @@ export default function AdvancesPage() {
     onError: (e) => toast((e as Error).message, "error"),
   });
 
+
+  const savedIndex = saved ? rows.findIndex((row) => row.id === Number(saved.id)) : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
 
   return (
     <ErpShell
@@ -206,12 +216,56 @@ export default function AdvancesPage() {
               e.preventDefault();
               createMut.mutate();
             }}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl"
           >
             <div className="flex justify-between items-center">
               <h3 className="font-bold text-slate-900">Request Salary Advance</h3>
-              <button type="button" onClick={() => setModalOpen(false)}><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSaved(null);
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
+
+            {saved && (
+              <EntrySuccessActions
+                title={`Salary advance ${saved.id ? `#${String(saved.id)}` : ""}`}
+                summary={`Advance request saved · ${String(saved.status ?? "pending")}`}
+                fields={[
+                  { label: "Advance ID", value: String(saved.id ?? "") },
+                  { label: "Advance Type", value: String(saved.advanceType ?? "") },
+                  { label: "Month", value: String(saved.monthKey ?? "") },
+                  { label: "Amount", value: formatNum(String(saved.amount ?? "0")) },
+                  { label: "Reason", value: String(saved.reason ?? "") },
+                  { label: "Status", value: String(saved.status ?? "") },
+                  { label: "Voucher No", value: String(saved.voucherNo ?? "") },
+                ]}
+                onNew={() => {
+                  setSaved(null);
+                  setForm({
+                    employeeId: "",
+                    advanceType: "Advance for the month",
+                    monthKey: new Date().toISOString().slice(0, 7),
+                    amount: "",
+                    reason: "",
+                  });
+                }}
+                onClose={() => {
+                  setModalOpen(false);
+                  setSaved(null);
+                }}
+                onPrev={nav.previous ? () => setSaved(nav.previous as unknown as Record<string, unknown>) : undefined}
+                onNext={nav.next ? () => setSaved(nav.next as unknown as Record<string, unknown>) : undefined}
+                hasPrev={Boolean(nav.previous)}
+                hasNext={Boolean(nav.next)}
+                position={nav.position}
+                busy={createMut.isPending}
+              />
+            )}
             <div>
               <label className="block text-xs font-semibold mb-1">Employee *</label>
               <LookupSelect
@@ -230,7 +284,7 @@ export default function AdvancesPage() {
                 <option value="Advance against salary of the month">Advance against salary of the month</option>
               </select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
               <div>
                 <label className="block text-xs font-semibold mb-1">Month</label>
                 <input type="month" value={form.monthKey} onChange={(e) => setForm({ ...form, monthKey: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />

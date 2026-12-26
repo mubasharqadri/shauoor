@@ -9,6 +9,8 @@ import { useToast } from "@/components/Providers";
 import { LEAVE_TYPES } from "@/lib/options";
 import { Plus, Check, X, Trash2 } from "lucide-react";
 import { useListQuery } from "@/hooks/use-list-query";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
+import { readJson } from "@/lib/http";
 
 interface LeaveListRow {
   id: number;
@@ -26,13 +28,15 @@ export default function LeavesPage() {
   const qc = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
   const today = new Date().toISOString().slice(0, 10);
-  const [form, setForm] = useState({
+  const initialForm = {
     employeeId: "",
     leaveType: "Casual",
     fromDate: today,
     toDate: today,
     reason: "",
-  });
+  };
+  const [form, setForm] = useState(initialForm);
+  const [saved, setSaved] = useState<LeaveListRow | null>(null);
 
   const {
     rows,
@@ -54,14 +58,35 @@ export default function LeavesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      if (!res.ok) throw new Error("Failed");
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Failed");
+      return json;
     },
-    onSuccess: () => {
+    onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["list"] });
       toast("Leave application submitted");
-      setModalOpen(false);
+      // Stay in the form: show the saved application with print / new / navigation.
+      setSaved(
+        (json?.row as LeaveListRow) ?? ({
+          id: 0,
+          employeeName: "",
+          leaveType: form.leaveType,
+          fromDate: form.fromDate,
+          toDate: form.toDate,
+          days: 0,
+          reason: form.reason,
+          status: "Pending",
+        } as LeaveListRow)
+      );
     },
   });
+
+  const savedIndex = saved ? rows.findIndex((row) => row.id === saved.id) : -1;
+  const savedNav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
 
   const statusMut = useMutation({
     mutationFn: async ({ id, status }: { id: number; status: string }) => {
@@ -193,12 +218,76 @@ export default function LeavesPage() {
               e.preventDefault();
               createMut.mutate();
             }}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl"
           >
             <div className="flex justify-between items-center">
               <h3 className="font-bold text-slate-900">New Leave Application</h3>
-              <button type="button" onClick={() => setModalOpen(false)}><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSaved(null);
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
+
+            {saved && (
+              <EntrySuccessActions
+                title={`Leave application ${saved.id ? `#${saved.id}` : ""}`}
+                summary={`Leave saved · ${saved.leaveType} (${saved.status})`}
+                fields={[
+                  { label: "Employee", value: saved.employeeName || "-" },
+                  { label: "Leave Type", value: saved.leaveType },
+                  { label: "From", value: saved.fromDate },
+                  { label: "To", value: saved.toDate },
+                  { label: "Days", value: String(saved.days ?? "") },
+                  { label: "Reason", value: saved.reason || "-" },
+                  { label: "Status", value: saved.status },
+                ]}
+                onNew={() => {
+                  setSaved(null);
+                  setForm(initialForm);
+                }}
+                onClose={() => {
+                  setModalOpen(false);
+                  setSaved(null);
+                }}
+                onPrev={
+                  savedNav.previous
+                    ? () => {
+                        setSaved(savedNav.previous!);
+                        setForm({
+                          ...initialForm,
+                          leaveType: savedNav.previous!.leaveType,
+                          fromDate: savedNav.previous!.fromDate,
+                          toDate: savedNav.previous!.toDate,
+                          reason: savedNav.previous!.reason,
+                        });
+                      }
+                    : undefined
+                }
+                onNext={
+                  savedNav.next
+                    ? () => {
+                        setSaved(savedNav.next!);
+                        setForm({
+                          ...initialForm,
+                          leaveType: savedNav.next!.leaveType,
+                          fromDate: savedNav.next!.fromDate,
+                          toDate: savedNav.next!.toDate,
+                          reason: savedNav.next!.reason,
+                        });
+                      }
+                    : undefined
+                }
+                hasPrev={Boolean(savedNav.previous)}
+                hasNext={Boolean(savedNav.next)}
+                position={savedNav.position}
+                busy={createMut.isPending}
+              />
+            )}
             <div>
               <label className="block text-xs font-semibold mb-1">Employee *</label>
               <LookupSelect
@@ -218,7 +307,7 @@ export default function LeavesPage() {
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
               <div>
                 <label className="block text-xs font-semibold mb-1">From Date</label>
                 <input type="date" value={form.fromDate} onChange={(e) => setForm({ ...form, fromDate: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />

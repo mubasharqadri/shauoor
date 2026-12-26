@@ -250,7 +250,7 @@ export default function RolesMatrixPage() {
               e.preventDefault();
               createMut.mutate();
             }}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl"
           >
             <div className="flex justify-between items-center">
               <h3 className="font-bold text-slate-900">Create New Role</h3>

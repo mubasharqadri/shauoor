@@ -62,3 +62,91 @@ body {
 .print-only {
   display: none;
 }
+
+/* ------------------------------------------------------------------ *
+ * Entry forms — line ("underline") fields instead of boxed inputs.
+ * Every create/edit form is rendered inside a `.entry-form` wrapper, so
+ * the whole app keeps one compact, paper-like entry layout.
+ * ------------------------------------------------------------------ */
+.entry-form input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+.entry-form select,
+.entry-form textarea {
+  width: 100%;
+  background-color: transparent;
+  border-width: 0 0 1px 0;
+  border-style: solid;
+  border-color: #cbd5e1;
+  border-radius: 0;
+  padding: 0.1rem 0.15rem;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  color: #0f172a;
+  box-shadow: none;
+}
+
+.entry-form input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus,
+.entry-form select:focus,
+.entry-form textarea:focus {
+  border-bottom-color: #047857;
+  border-bottom-width: 1.5px;
+  outline: none;
+  box-shadow: none;
+  background-color: rgba(236, 253, 245, 0.5);
+}
+
+.entry-form input::placeholder,
+.entry-form textarea::placeholder {
+  color: #94a3b8;
+  font-size: 0.75rem;
+}
+
+.entry-form textarea {
+  min-height: 1.9rem;
+  resize: vertical;
+}
+
+.entry-form select {
+  padding-right: 0;
+  background-image: none;
+}
+
+/* Labels sit close to their line so a form fits far more rows per screen. */
+.entry-form label {
+  font-size: 0.6875rem;
+  line-height: 1.15;
+  font-weight: 600;
+  color: #475569;
+  margin-bottom: 0;
+}
+
+/* Compact vertical rhythm for the two-column field grid. */
+.entry-form :where(.grid) {
+  row-gap: 0.45rem;
+  column-gap: 0.9rem;
+}
+
+/* Boxed lookup pickers follow the same line style inside entry forms. */
+.entry-form .lookup-trigger {
+  min-height: 0;
+  background-color: transparent;
+  border-width: 0 0 1px 0;
+  border-style: solid;
+  border-color: #cbd5e1;
+  border-radius: 0;
+  padding: 0.1rem 0.15rem;
+  font-size: 0.8125rem;
+}
+
+.entry-form .lookup-trigger:focus {
+  border-bottom-color: #047857;
+  border-bottom-width: 1.5px;
+}
+
+/* Voucher-style line tables: no card around each row, just ruled lines. */
+.entry-lines-row {
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 0.25rem;
+}
+.entry-lines-row:hover {
+  background-color: rgba(236, 253, 245, 0.45);
+}

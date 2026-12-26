@@ -7,8 +7,9 @@ import ExportButtons from "@/components/ExportButtons";
 import Pagination from "@/components/Pagination";
 import LookupSelect from "@/components/LookupSelect";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
 import { useToast } from "@/components/Providers";
-import { formatNum, printReceiptA4, printThermal } from "@/lib/exports";
+import { exportPDF, formatNum, printReceiptA4, printThermal } from "@/lib/exports";
 import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
@@ -68,6 +69,7 @@ export default function DonationReceiptsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [viewReceipt, setViewReceipt] = useState<ReceiptRow | null>(null);
   const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
+  const [savedReceipt, setSavedReceipt] = useState<Record<string, unknown> | null>(null);
 
   const today = new Date().toISOString().slice(0, 10);
   const [form, setForm] = useState({
@@ -87,6 +89,28 @@ export default function DonationReceiptsPage() {
         amount: "",
         fromDate: today,
         toDate: today,
+        remarks: "",
+      },
+    ],
+  });
+
+  const blankForm = () => ({
+    receiptDate: new Date().toISOString().slice(0, 10),
+    donationDate: new Date().toISOString().slice(0, 10),
+    donorId: "",
+    restrictFund: true,
+    costCenterId: "",
+    instrumentNo: "",
+    instrumentDate: new Date().toISOString().slice(0, 10),
+    voucherType: "BRV",
+    remarks: "",
+    lines: [
+      {
+        doneeId: "",
+        category: "General Relief",
+        amount: "",
+        fromDate: new Date().toISOString().slice(0, 10),
+        toDate: new Date().toISOString().slice(0, 10),
         remarks: "",
       },
     ],
@@ -123,7 +147,8 @@ export default function DonationReceiptsPage() {
     onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["list"] });
       toast(`Receipt ${json.row.receiptNo} saved & voucher ${json.row.voucherNo} posted!`);
-      setModalOpen(false);
+      // Stay on the entry screen so the receipt can be printed straight away.
+      setSavedReceipt((json?.row as Record<string, unknown>) ?? { ...form });
     },
     onError: (err) => toast((err as Error).message, "error"),
   });
@@ -163,6 +188,66 @@ export default function DonationReceiptsPage() {
     } else {
       toast(json.error || "Email failed", "error");
     }
+  };
+
+  const savedIndex = savedReceipt
+    ? rows.findIndex((row) => row.id === Number(savedReceipt.id))
+    : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
+  const fullSavedReceipt = savedIndex >= 0 ? rows[savedIndex] : null;
+
+  const printSavedReceipt = () => {
+    if (!fullSavedReceipt) return;
+    printReceiptA4({
+      receiptNo: fullSavedReceipt.receiptNo,
+      receiptDate: fullSavedReceipt.receiptDate,
+      donationDate: fullSavedReceipt.donationDate,
+      donorName: fullSavedReceipt.donorName,
+      donorPhone: fullSavedReceipt.donorPhone,
+      restrictFund: fullSavedReceipt.restrictFund,
+      fundName: fullSavedReceipt.fundName,
+      voucherNo: fullSavedReceipt.voucherNo,
+      instrumentNo: fullSavedReceipt.instrumentNo,
+      totalAmount: Number(fullSavedReceipt.totalAmount || 0),
+      remarks: fullSavedReceipt.remarks,
+      lines: (fullSavedReceipt.lines || []).map((line) => ({
+        doneeName: line.doneeName,
+        category: line.category,
+        amount: Number(line.amount || 0),
+        fromDate: line.fromDate,
+        toDate: line.toDate,
+        remarks: line.remarks,
+      })),
+      distributions: (fullSavedReceipt.distributions || []).map((d) => ({
+        monthLabel: d.monthLabel,
+        doneeName: d.doneeName,
+        amount: Number(d.amount || 0),
+      })),
+    });
+  };
+
+  const pdfSavedReceipt = () => {
+    const row = fullSavedReceipt;
+    exportPDF(
+      `Receipt ${row?.receiptNo || String(savedReceipt?.receiptNo ?? "")}`,
+      [
+        { key: "donee", label: "Donee" },
+        { key: "category", label: "Category" },
+        { key: "period", label: "Period" },
+        { key: "amount", label: "Amount" },
+      ],
+      (row?.lines || []).map((line) => ({
+        donee: line.doneeName || "General Welfare",
+        category: line.category,
+        period: `${line.fromDate} → ${line.toDate}`,
+        amount: Number(line.amount || 0),
+      })),
+      "portrait"
+    );
   };
 
   const exportCols = [
@@ -386,20 +471,72 @@ export default function DonationReceiptsPage() {
               e.preventDefault();
               createMutation.mutate();
             }}
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
+            className="entry-form bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
           >
             <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center">
               <div>
                 <h3 className="text-base font-bold text-slate-900">New Donation Receipt</h3>
                 <p className="text-xs text-slate-500">Auto-splits period into monthly distributions & posts CRV/BRV voucher</p>
               </div>
-              <button type="button" onClick={() => setModalOpen(false)} className="p-1.5 rounded-lg hover:bg-slate-100">
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSavedReceipt(null);
+                }}
+                className="p-1.5 rounded-lg hover:bg-slate-100"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="px-4 pt-3">
+              {savedReceipt && (
+                <EntrySuccessActions
+                  title={`Receipt ${String(savedReceipt.receiptNo ?? "")}`}
+                  summary={`Receipt ${String(savedReceipt.receiptNo ?? "")} saved${
+                    savedReceipt.voucherNo ? ` · voucher ${String(savedReceipt.voucherNo)}` : ""
+                  }`}
+                  fields={[
+                    { label: "Receipt No", value: String(savedReceipt.receiptNo ?? "") },
+                    { label: "Receipt Date", value: String(savedReceipt.receiptDate ?? "") },
+                    { label: "Donation Date", value: String(savedReceipt.donationDate ?? "") },
+                    { label: "Donor", value: fullSavedReceipt?.donorName || "-" },
+                    { label: "Amount", value: formatNum(String(savedReceipt.totalAmount ?? "0")) },
+                    { label: "Voucher No", value: String(savedReceipt.voucherNo ?? "") },
+                    { label: "Instrument", value: String(savedReceipt.instrumentNo ?? "") },
+                    { label: "Status", value: String(savedReceipt.status ?? "posted") },
+                  ]}
+                  onNew={() => {
+                    setSavedReceipt(null);
+                    setForm(blankForm());
+                  }}
+                  onClose={() => {
+                    setModalOpen(false);
+                    setSavedReceipt(null);
+                  }}
+                  onPrint={fullSavedReceipt ? printSavedReceipt : undefined}
+                  onPdf={fullSavedReceipt ? pdfSavedReceipt : undefined}
+                  onPrev={
+                    nav.previous
+                      ? () => setSavedReceipt(nav.previous as unknown as Record<string, unknown>)
+                      : undefined
+                  }
+                  onNext={
+                    nav.next
+                      ? () => setSavedReceipt(nav.next as unknown as Record<string, unknown>)
+                      : undefined
+                  }
+                  hasPrev={Boolean(nav.previous)}
+                  hasNext={Boolean(nav.next)}
+                  position={nav.position}
+                  busy={createMutation.isPending}
+                />
+              )}
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-x-4 gap-y-1.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Donor *</label>
                   <LookupSelect
@@ -485,7 +622,7 @@ export default function DonationReceiptsPage() {
                 </div>
 
                 {form.lines.map((line, idx) => (
-                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 items-end">
+                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-x-2 gap-y-1 items-end entry-lines-row py-1">
                     <div className="sm:col-span-3">
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">Donee</label>
                       <LookupSelect
@@ -577,10 +714,13 @@ export default function DonationReceiptsPage() {
             <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-2 bg-slate-50 rounded-b-2xl">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={() => {
+                  setModalOpen(false);
+                  setSavedReceipt(null);
+                }}
                 className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
               >
-                Cancel
+                Close
               </button>
               <button
                 type="submit"

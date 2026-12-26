@@ -129,7 +129,7 @@ export default function LookupSelect({
         type="button"
         disabled={disabled}
         onClick={() => setOpen((previous) => !previous)}
-        className="w-full min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-2 text-left text-sm flex items-center justify-between gap-2 focus:border-emerald-700 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+        className="lookup-trigger w-full min-h-9 rounded-lg border border-slate-300 bg-white px-3 py-2 text-left text-sm flex items-center justify-between gap-2 focus:border-emerald-700 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
         aria-haspopup="listbox"
         aria-expanded={open}
       >
