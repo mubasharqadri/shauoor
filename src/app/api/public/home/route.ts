@@ -12,12 +12,13 @@ import {
   disbursementBatches,
 } from "@/db/schema";
 import { desc, eq, ne, sql } from "drizzle-orm";
+import { apiRoute } from "@/lib/route-handler";
 
 function num(value: unknown): number {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
 }
-export async function GET() {
+async function GETHandler() {
   await ensureSeeded();
 
   const [
@@ -85,3 +86,6 @@ export async function GET() {
     missions: publicMissions,
   });
 }
+
+// Every failure becomes JSON with a readable message (never an empty 500 body).
+export const GET = apiRoute(GETHandler, "Failed to load the home page.");

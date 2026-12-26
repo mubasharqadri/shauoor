@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import { ShieldCheck, Loader2 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 export default function CnicNadraInput({
   value,
@@ -32,7 +33,7 @@ export default function CnicNadraInput({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ cnic: value }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) {
         setMsg({ ok: false, text: json.error || "Verification failed" });
         return;

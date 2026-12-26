@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useToast } from "@/components/Providers";
 import { Users, LogOut, Compass, Upload, CheckCircle2 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 export default function VolunteerDashboardPage() {
   const router = useRouter();
@@ -31,7 +32,7 @@ export default function VolunteerDashboardPage() {
         router.push("/volunteer/login");
         throw new Error("Unauthorized");
       }
-      return res.json();
+      return readJson(res);
     },
   });
 
@@ -43,7 +44,7 @@ export default function VolunteerDashboardPage() {
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await readJson(res);
       if (res.ok && json.url) {
         setForm((p) => ({ ...p, mediaUrls: [...p.mediaUrls, json.url] }));
         toast("Field media uploaded");
@@ -62,7 +63,7 @@ export default function VolunteerDashboardPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed to submit");
       toast("Mission outcome submitted!");
       setForm({

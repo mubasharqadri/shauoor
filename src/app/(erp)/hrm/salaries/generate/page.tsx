@@ -8,6 +8,7 @@ import { useToast } from "@/components/Providers";
 import { formatNum } from "@/lib/exports";
 import { ArrowLeft, Check } from "lucide-react";
 import Link from "next/link";
+import { readJson } from "@/lib/http";
 
 interface PreviewLine {
   employeeId: number;
@@ -79,7 +80,7 @@ export default function GeneratePayrollPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ monthKey, lines }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed");
       toast(`Payroll ${monthKey} posted! Voucher: ${json.voucher?.voucherNo || ""}`);
       router.push("/hrm/salaries");

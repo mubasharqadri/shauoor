@@ -48,17 +48,29 @@ import { splitByMonth } from "@/lib/posting";
 import { count } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { pool, createDirectClient } from "./index";
+import { pool, createDirectClient, DatabaseNotConfiguredError } from "./index";
 
 // Arbitrary constant key shared by every app instance for bootstrap serialization
 const BOOTSTRAP_LOCK_KEY = 482917301;
 
 let seedPromise: Promise<void> | null = null;
+let warnedMissingDatabase = false;
 
 export async function ensureSeeded(): Promise<void> {
   if (!seedPromise) {
     seedPromise = bootstrapDatabase().catch((err) => {
       seedPromise = null;
+      // A missing DATABASE_URL is an environment problem, not a crash: report it
+      // once, concisely, and let the calling route answer with a JSON error.
+      if (err instanceof DatabaseNotConfiguredError) {
+        if (!warnedMissingDatabase) {
+          warnedMissingDatabase = true;
+          console.warn(
+            "[db] Bootstrap skipped: DATABASE_URL is not configured. Copy .env.example to .env and set it."
+          );
+        }
+        return;
+      }
       console.error("Database bootstrap error:", err);
     });
   }

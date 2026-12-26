@@ -11,8 +11,9 @@ import {
 } from "@/db/schema";
 import { eq, desc } from "drizzle-orm";
 import { logAudit } from "@/lib/audit";
+import { apiRoute } from "@/lib/route-handler";
 
-export async function GET() {
+async function GETHandler() {
   await ensureSeeded();
   const session = await getVolunteerSession();
   if (!session) {
@@ -86,7 +87,7 @@ export async function GET() {
   });
 }
 
-export async function POST(req: NextRequest) {
+async function POSTHandler(req: NextRequest) {
   await ensureSeeded();
   const session = await getVolunteerSession();
   if (!session) {
@@ -122,3 +123,7 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({ result: created }, { status: 201 });
 }
+
+// Every failure becomes JSON with a readable message (never an empty 500 body).
+export const GET = apiRoute(GETHandler, "Failed to load the volunteer dashboard.");
+export const POST = apiRoute(POSTHandler, "Failed to load the volunteer dashboard.");

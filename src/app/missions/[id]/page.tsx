@@ -9,6 +9,7 @@ import PublicFooter from "@/components/PublicFooter";
 import { useToast } from "@/components/Providers";
 import { ArrowLeft, MapPin, Users, CheckCircle2 } from "lucide-react";
 import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 export default function PublicMissionDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -20,7 +21,7 @@ export default function PublicMissionDetailPage() {
     queryKey: ["public-mission", id],
     queryFn: async () => {
       const res = await fetch(`/api/public/missions/${id}`);
-      return res.json();
+      return readJson(res);
     },
   });
 
@@ -38,7 +39,7 @@ export default function PublicMissionDetailPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ note: "Self-joined from public page" }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Could not join mission");
       toast("You have successfully joined this mission!");
       queryClient.invalidateQueries({ queryKey: ["public-mission", id] });

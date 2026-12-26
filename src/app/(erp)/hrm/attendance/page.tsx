@@ -20,6 +20,7 @@ interface RemoteRequestRow {
   status: string;
 }
 import { Plus, Upload, Check, Trash2, Laptop, X } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 export default function AttendancePage() {
   const { toast } = useToast();
@@ -83,7 +84,7 @@ export default function AttendancePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed");
       return json;
     },
@@ -119,7 +120,7 @@ export default function AttendancePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id, action }),
       });
-      return res.json();
+      return readJson(res);
     },
     onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["list"] });

@@ -4,6 +4,7 @@ import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import { X, Printer } from "lucide-react";
 import { amountInWords, formatNum, printVoucherA4 } from "@/lib/exports";
+import { readJson } from "@/lib/http";
 
 interface VoucherLineData {
   id: number;
@@ -49,7 +50,7 @@ export default function VoucherViewDialog({
     queryFn: async () => {
       const res = await fetch(`/api/accounting/vouchers/${voucherId}`);
       if (!res.ok) throw new Error("Failed to load voucher");
-      return res.json();
+      return readJson(res);
     },
   });
 

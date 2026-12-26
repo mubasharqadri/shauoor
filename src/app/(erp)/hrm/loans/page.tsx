@@ -10,6 +10,7 @@ import { useToast } from "@/components/Providers";
 import { formatNum } from "@/lib/exports";
 import { Plus, X, Trash2 } from "lucide-react";
 import { useListQuery } from "@/hooks/use-list-query";
+import { readJson } from "@/lib/http";
 
 interface LoanListRow {
   id: number;
@@ -55,7 +56,7 @@ export default function LoansPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Policy rejected loan");
       return json;
     },

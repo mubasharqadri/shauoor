@@ -20,6 +20,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 interface BatchRow {
   id: number;
@@ -103,7 +104,7 @@ export default function DisbursementsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed to create batch");
       return json;
     },
@@ -122,7 +123,7 @@ export default function DisbursementsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Action failed");
       return json;
     },
@@ -444,7 +445,7 @@ export default function DisbursementsPage() {
                             // only when a receipt is actually picked.
                             const res = await fetch(`/api/donations/receipts/${option.id}`);
                             if (!res.ok) return;
-                            const json = await res.json();
+                            const json = await readJson(res);
                             const receipt = json.row;
                             if (!receipt) return;
                             setForm((previous) => {
@@ -488,7 +489,7 @@ export default function DisbursementsPage() {
                           try {
                             const res = await fetch(`/api/donations/donees/${option.id}`);
                             if (!res.ok) return;
-                            const json = await res.json();
+                            const json = await readJson(res);
                             const donee = json.row;
                             if (!donee) return;
                             setForm((previous) => {

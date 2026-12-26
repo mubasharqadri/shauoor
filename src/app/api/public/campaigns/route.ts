@@ -3,8 +3,9 @@ import { db } from "@/db";
 import { ensureSeeded } from "@/db/seed";
 import { campaigns, mediaAssets } from "@/db/schema";
 import { desc, eq } from "drizzle-orm";
+import { apiRoute } from "@/lib/route-handler";
 
-export async function GET(req: NextRequest) {
+async function GETHandler(req: NextRequest) {
   await ensureSeeded();
   const slug = new URL(req.url).searchParams.get("slug");
   if (slug) {
@@ -31,3 +32,6 @@ export async function GET(req: NextRequest) {
     .limit(100);
   return NextResponse.json({ campaigns: rows });
 }
+
+// Every failure becomes JSON with a readable message (never an empty 500 body).
+export const GET = apiRoute(GETHandler, "Failed to load campaigns.");

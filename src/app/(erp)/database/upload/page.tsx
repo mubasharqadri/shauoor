@@ -6,6 +6,7 @@ import { useToast } from "@/components/Providers";
 import { readSpreadsheetObjects } from "@/lib/spreadsheet";
 import { downloadCSV, type ExportColumn } from "@/lib/exports";
 import { Download, Upload, CheckCircle2 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 const TARGETS: Array<{
   key: string;
@@ -153,7 +154,7 @@ export default function DatabaseBulkUploadPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ target: targetKey, rows }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Import failed");
       toast(`Uploaded ${json.count} records into ${target.label}!`);
       setRows([]);

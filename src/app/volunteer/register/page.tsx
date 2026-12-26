@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { fetchApi } from "@/lib/http";
 import { VOLUNTEER_TYPES } from "@/lib/options";
 import { Users, ArrowLeft } from "lucide-react";
 
@@ -25,16 +26,24 @@ export default function VolunteerRegisterPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/portal/volunteer/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Registration failed");
+      const result = await fetchApi(
+        "/api/portal/volunteer/register",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(form),
+        },
+        "Registration failed. Please check your details and try again."
+      );
+
+      if (!result.ok) {
+        setError(result.error ?? "Registration failed. Please try again.");
+        return;
+      }
+
       router.push("/volunteer/dashboard");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Registration failed");
+    } catch {
+      setError("Registration failed. Please try again.");
     } finally {
       setLoading(false);
     }
