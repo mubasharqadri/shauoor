@@ -9,6 +9,7 @@ import PublicFooter from "@/components/PublicFooter";
 import { formatPKR } from "@/lib/exports";
 import { ArrowLeft, Calendar, CheckCircle2 } from "lucide-react";
 import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 export default function CampaignDetailPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -16,7 +17,7 @@ export default function CampaignDetailPage() {
     queryKey: ["public-campaign", slug],
     queryFn: async () => {
       const res = await fetch(`/api/public/campaigns?slug=${slug}`);
-      return res.json();
+      return readJson(res);
     },
   });
 

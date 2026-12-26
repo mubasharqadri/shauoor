@@ -25,6 +25,7 @@ import {
   Pencil,
   PieChart,
 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 interface VoucherLineDraft {
   accountId: string;
@@ -136,7 +137,7 @@ export default function VouchersPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Posting failed");
       return json;
     },
@@ -748,7 +749,7 @@ export default function VouchersPage() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ importRows }),
           });
-          const json = await res.json();
+          const json = await readJson(res);
           if (!res.ok) throw new Error(json.error || "Import failed");
           qc.invalidateQueries({ queryKey: ["vouchers"] });
           toast(`Imported ${json.rows?.length || 1} voucher(s)`);

@@ -3,8 +3,9 @@ import { db } from "@/db";
 import { ensureSeeded } from "@/db/seed";
 import { missions, cities, missionResults, missionAssignments } from "@/db/schema";
 import { desc, eq, sql } from "drizzle-orm";
+import { apiRoute } from "@/lib/route-handler";
 
-export async function GET() {
+async function GETHandler() {
   await ensureSeeded();
   const rows = await db
     .select({
@@ -62,3 +63,6 @@ export async function GET() {
 
   return NextResponse.json({ missions: enriched });
 }
+
+// Every failure becomes JSON with a readable message (never an empty 500 body).
+export const GET = apiRoute(GETHandler, "Failed to load missions.");

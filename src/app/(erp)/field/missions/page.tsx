@@ -10,6 +10,7 @@ import { useListQuery, useDebouncedValue, type ListResponse } from "@/hooks/use-
 import { MISSION_TYPES, MISSION_URGENCIES, MISSION_STATUSES } from "@/lib/options";
 import { Plus, Search, Users, Eye, Trash2, X, Check } from "lucide-react";
 import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 interface MissionRow {
   id: number;
@@ -125,7 +126,7 @@ export default function FieldMissionsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed");
       return json;
     },

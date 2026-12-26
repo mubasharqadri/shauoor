@@ -14,6 +14,7 @@ import {
   Image as ImageIcon,
 } from "lucide-react";
 import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 export default function DonorDashboardPage() {
   const router = useRouter();
@@ -26,7 +27,7 @@ export default function DonorDashboardPage() {
         router.push("/donor/login");
         throw new Error("Please sign in");
       }
-      return res.json();
+      return readJson(res);
     },
   });
 

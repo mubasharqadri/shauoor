@@ -7,6 +7,7 @@ import { useToast } from "@/components/Providers";
 import { MEDIA_LINK_TYPES } from "@/lib/options";
 import { Plus, Trash2, Upload, X } from "lucide-react";
 import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 export default function MediaLibraryPage() {
   const { toast } = useToast();
@@ -36,7 +37,7 @@ export default function MediaLibraryPage() {
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await readJson(res);
       if (res.ok && json.url) {
         setForm((p) => ({
           ...p,

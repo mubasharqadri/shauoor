@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { fetchApi } from "@/lib/http";
 import { HeartHandshake, ArrowLeft, Lock } from "lucide-react";
 
 export default function DonorLoginPage() {
@@ -17,16 +18,24 @@ export default function DonorLoginPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/portal/donor/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Login failed");
+      const result = await fetchApi(
+        "/api/portal/donor/login",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        },
+        "Donor sign in failed. Please try again."
+      );
+
+      if (!result.ok) {
+        setError(result.error ?? "Donor sign in failed. Please try again.");
+        return;
+      }
+
       router.push("/donor/dashboard");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed");
+    } catch {
+      setError("Donor sign in failed. Please try again.");
     } finally {
       setLoading(false);
     }

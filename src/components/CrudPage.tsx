@@ -28,6 +28,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 export interface FieldDef {
   key: string;
@@ -135,7 +136,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
       const res = await fetch(
         `/api/audit/history?module=${config.module}&recordId=${historyRow?.id}`
       );
-      return res.json();
+      return readJson(res);
     },
   });
 
@@ -148,7 +149,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Save failed");
       return json;
     },
@@ -166,7 +167,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => {
       const res = await fetch(`${config.apiUrl}/${id}`, { method: "DELETE" });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Delete failed");
       return json;
     },
@@ -199,7 +200,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
   const handleSuggestMembership = async (fieldKey: string) => {
     if (!config.membershipSuggestUrl) return;
     const res = await fetch(config.membershipSuggestUrl);
-    const json = await res.json();
+    const json = await readJson(res);
     if (json.suggested) {
       setFormData((p) => ({ ...p, [fieldKey]: json.suggested }));
       setDupWarning("");
@@ -211,7 +212,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
     const res = await fetch(
       `${config.membershipSuggestUrl}?check=${encodeURIComponent(val)}`
     );
-    const json = await res.json();
+    const json = await readJson(res);
     setDupWarning(json.exists ? `Warning: "${val}" already exists.` : "");
   };
 
@@ -221,7 +222,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await readJson(res);
       if (res.ok && json.url) {
         setFormData((p) => ({ ...p, [fieldKey]: json.url }));
         toast("Photo uploaded");
@@ -947,7 +948,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ importRows }),
             });
-            const json = await res.json();
+            const json = await readJson(res);
             if (!res.ok) throw new Error(json.error || "Import failed");
             toast(`Imported ${json.count || importRows.length} record(s)`);
             queryClient.invalidateQueries({ queryKey: ["list", config.apiUrl] });

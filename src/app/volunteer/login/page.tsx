@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { fetchApi } from "@/lib/http";
 import { Users, ArrowLeft, Lock } from "lucide-react";
 
 export default function VolunteerLoginPage() {
@@ -17,16 +18,24 @@ export default function VolunteerLoginPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/portal/volunteer/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Login failed");
+      const result = await fetchApi(
+        "/api/portal/volunteer/login",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        },
+        "Volunteer sign in failed. Please try again."
+      );
+
+      if (!result.ok) {
+        setError(result.error ?? "Volunteer sign in failed. Please try again.");
+        return;
+      }
+
       router.push("/volunteer/dashboard");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed");
+    } catch {
+      setError("Volunteer sign in failed. Please try again.");
     } finally {
       setLoading(false);
     }

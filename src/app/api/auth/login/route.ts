@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db } from "@/db";
+import { db, isDatabaseConfigured } from "@/db";
 import { ensureSeeded } from "@/db/seed";
 import { users, roles } from "@/db/schema";
 import { eq } from "drizzle-orm";
@@ -11,8 +11,22 @@ import {
 } from "@/lib/crypto";
 import { ERP_COOKIE_NAME } from "@/lib/access";
 import { logAudit } from "@/lib/audit";
+import { toUserMessage } from "@/lib/api-errors";
+import { apiRoute } from "@/lib/route-handler";
 
-export async function POST(req: NextRequest) {
+async function POSTHandler(req: NextRequest) {
+  // Fail loudly (but as JSON) when the environment is incomplete, instead of
+  // letting a module-level crash return an empty body to the browser.
+  if (!isDatabaseConfigured()) {
+    return NextResponse.json(
+      {
+        error:
+          "Database is not configured. Set DATABASE_URL in .env (see .env.example) and restart the server.",
+      },
+      { status: 503 }
+    );
+  }
+
   try {
     await ensureSeeded();
     const { email, password } = await req.json();
@@ -94,6 +108,12 @@ export async function POST(req: NextRequest) {
     return res;
   } catch (err) {
     console.error("Login error:", err);
-    return NextResponse.json({ error: "Login failed." }, { status: 500 });
+    return NextResponse.json(
+      { error: toUserMessage(err, "Sign in failed. Please try again.") },
+      { status: 500 }
+    );
   }
 }
+
+// Every failure becomes JSON with a readable message (never an empty 500 body).
+export const POST = apiRoute(POSTHandler, "Sign in failed.");

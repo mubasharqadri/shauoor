@@ -5,13 +5,14 @@ import { useQuery } from "@tanstack/react-query";
 import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import { CheckCircle2, HeartHandshake } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 export default function AboutPage() {
   const { data, isLoading } = useQuery({
     queryKey: ["public-about"],
     queryFn: async () => {
       const res = await fetch("/api/public/about");
-      return res.json();
+      return readJson(res);
     },
   });
 

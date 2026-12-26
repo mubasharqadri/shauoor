@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Check, ChevronsUpDown, Loader2, Search, X } from "lucide-react";
 import { useDebouncedValue } from "@/hooks/use-list-query";
+import { readJson } from "@/lib/http";
 
 export interface LookupOption {
   id: number;
@@ -77,7 +78,7 @@ export default function LookupSelect({
           )}${paramsKey ? `&${paramsKey}` : ""}`
         );
         if (!res.ok) return null;
-        const json = (await res.json()) as { rows?: LookupOption[] };
+        const json = await readJson<{ rows?: LookupOption[] }>(res);
         return json.rows?.[0] ?? null;
       } catch {
         return null;
@@ -106,7 +107,7 @@ export default function LookupSelect({
           search
         )}${paramsKey ? `&${paramsKey}` : ""}`
       );
-      const json = await res.json();
+      const json = await readJson<{ rows: LookupOption[]; hasMore?: boolean; error?: string }>(res);
       if (!res.ok) throw new Error(json.error || "Failed to load options");
       return json;
     },

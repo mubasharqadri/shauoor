@@ -15,6 +15,7 @@ import {
   UserPlus,
   FileSpreadsheet,
 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 interface DashboardData {
   stats: {
@@ -69,7 +70,7 @@ export default function ErpDashboardPage() {
     queryKey: ["erp-dashboard"],
     queryFn: async () => {
       const res = await fetch("/api/dashboard");
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Access denied");
       return json;
     },

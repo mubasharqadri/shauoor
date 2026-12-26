@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { HeartHandshake, Lock, ArrowLeft, ShieldCheck } from "lucide-react";
+import { fetchApi } from "@/lib/http";
 
 const DEMO_USERS = [
   { label: "Super Admin", email: "admin@shauoor.org", pass: "admin123" },
@@ -24,20 +25,28 @@ export default function ErpLoginPage() {
     setLoading(true);
     setError("");
     try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: customEmail ?? email,
-          password: customPass ?? password,
-        }),
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Sign in failed");
+      const result = await fetchApi<{ user?: unknown }>(
+        "/api/auth/login",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: customEmail ?? email,
+            password: customPass ?? password,
+          }),
+        },
+        "Sign in failed. Please try again."
+      );
+
+      if (!result.ok) {
+        setError(result.error ?? "Sign in failed. Please try again.");
+        return;
+      }
+
       router.push("/dashboard");
       router.refresh();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Login failed");
+    } catch {
+      setError("Sign in failed. Please try again.");
     } finally {
       setLoading(false);
     }

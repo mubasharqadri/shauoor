@@ -8,6 +8,7 @@ import LookupSelect from "@/components/LookupSelect";
 import { useToast } from "@/components/Providers";
 import { useListQuery } from "@/hooks/use-list-query";
 import { Plus, Trash2 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 const TABS = [
   { key: "companies", label: "Companies", endpoint: "/api/setup/companies", deleteViaQuery: false },
@@ -70,7 +71,7 @@ export default function SetupLocationsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed");
       return json;
     },
@@ -91,7 +92,7 @@ export default function SetupLocationsPage() {
         : `${currentTab.endpoint}/${id}`;
       const res = await fetch(url, { method: "DELETE" });
       if (!res.ok) {
-        const json = await res.json().catch(() => ({}));
+        const json = await readJson(res).catch(() => ({}));
         throw new Error(json.error || "Delete failed");
       }
     },

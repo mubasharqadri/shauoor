@@ -11,8 +11,9 @@ import {
 import { eq, and } from "drizzle-orm";
 import { getVolunteerSession } from "@/lib/portalAuth";
 import { logAudit } from "@/lib/audit";
+import { apiRoute } from "@/lib/route-handler";
 
-export async function GET(
+async function GETHandler(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -93,7 +94,7 @@ export async function GET(
   });
 }
 
-export async function POST(
+async function POSTHandler(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -167,3 +168,7 @@ export async function POST(
 
   return NextResponse.json({ assignment: created }, { status: 201 });
 }
+
+// Every failure becomes JSON with a readable message (never an empty 500 body).
+export const GET = apiRoute(GETHandler, "Failed to load this mission.");
+export const POST = apiRoute(POSTHandler, "Failed to load this mission.");

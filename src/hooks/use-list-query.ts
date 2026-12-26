@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { readJson } from "@/lib/http";
 
 /** Shape returned by every paginated collection endpoint. */
 export interface ListResponse<T> {
@@ -169,7 +170,7 @@ export function useListQuery<
     placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       const res = await fetch(requestUrl, { signal });
-      const json = (await res.json()) as R & { error?: string };
+      const json = (await readJson<R & { error?: string }>(res)) ?? ({} as R);
       if (!res.ok) throw new Error(json.error || "Failed to load records");
       return json;
     },
@@ -182,7 +183,7 @@ export function useListQuery<
       ? `${urlBase}?${urlQuery}&${params.toString()}`
       : `${urlBase}?${params.toString()}`;
     const res = await fetch(exportUrl);
-    const json = (await res.json()) as ListResponse<T> & { error?: string };
+    const json = await readJson<ListResponse<T> & { error?: string }>(res);
     if (!res.ok) throw new Error(json.error || "Failed to load records");
     return json.rows ?? [];
   }, [urlBase, urlQuery, queryString]);

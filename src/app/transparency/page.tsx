@@ -6,6 +6,7 @@ import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import { formatNum } from "@/lib/exports";
 import { ShieldCheck, CheckCircle2 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 export default function TransparencyPage() {
   const [year, setYear] = useState("all");
@@ -13,7 +14,7 @@ export default function TransparencyPage() {
     queryKey: ["public-transparency", year],
     queryFn: async () => {
       const res = await fetch(`/api/public/transparency?year=${year}`);
-      return res.json();
+      return readJson(res);
     },
   });
 

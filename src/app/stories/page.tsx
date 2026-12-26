@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 export default function StoriesPage() {
   const { data, isLoading } = useQuery<{
@@ -32,7 +33,7 @@ export default function StoriesPage() {
     queryKey: ["public-stories"],
     queryFn: async () => {
       const res = await fetch("/api/public/stories");
-      return res.json();
+      return readJson(res);
     },
   });
 

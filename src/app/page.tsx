@@ -17,6 +17,7 @@ import {
   CheckCircle2,
 } from "lucide-react";
 import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 interface HomePayload {
   company: { name: string; tagline: string } | null;
@@ -65,7 +66,7 @@ export default function HomePage() {
     queryKey: ["public-home"],
     queryFn: async () => {
       const res = await fetch("/api/public/home");
-      return res.json();
+      return readJson(res);
     },
   });
 

@@ -12,8 +12,9 @@ import {
   donorImpactLinks,
 } from "@/db/schema";
 import { and, eq, desc, inArray, ne, sql } from "drizzle-orm";
+import { apiRoute } from "@/lib/route-handler";
 
-export async function GET() {
+async function GETHandler() {
   await ensureSeeded();
   const session = await getDonorSession();
   if (!session) {
@@ -141,3 +142,6 @@ export async function GET() {
     }))],
   });
 }
+
+// Every failure becomes JSON with a readable message (never an empty 500 body).
+export const GET = apiRoute(GETHandler, "Failed to load the donor dashboard.");

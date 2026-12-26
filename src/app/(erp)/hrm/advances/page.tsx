@@ -10,6 +10,7 @@ import { useToast } from "@/components/Providers";
 import { formatNum } from "@/lib/exports";
 import { Plus, Check, X, Trash2 } from "lucide-react";
 import { useListQuery } from "@/hooks/use-list-query";
+import { readJson } from "@/lib/http";
 
 interface AdvanceListRow {
   id: number;
@@ -56,7 +57,7 @@ export default function AdvancesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Policy rejected advance");
       return json;
     },
@@ -75,7 +76,7 @@ export default function AdvancesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed");
       return json;
     },

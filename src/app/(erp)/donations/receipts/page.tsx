@@ -22,6 +22,7 @@ import {
   Check,
   Receipt as ReceiptIcon,
 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 interface ReceiptRow {
   id: number;
@@ -115,7 +116,7 @@ export default function DonationReceiptsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed to save receipt");
       return json;
     },
@@ -156,7 +157,7 @@ export default function DonationReceiptsPage() {
 
   const handleEmail = async (r: ReceiptRow) => {
     const res = await fetch(`/api/donations/receipts/${r.id}/email`, { method: "POST" });
-    const json = await res.json();
+    const json = await readJson(res);
     if (res.ok) {
       toast(`Receipt PDF emailed to ${json.outbox.toEmail} (logged to outbox)`);
     } else {

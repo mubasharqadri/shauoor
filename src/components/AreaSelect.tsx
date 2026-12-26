@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Plus, Check, X } from "lucide-react";
 import LookupSelect from "./LookupSelect";
+import { readJson } from "@/lib/http";
 
 export interface AreaItem {
   id: number;
@@ -53,7 +54,7 @@ export default function AreaSelect({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: newName.trim(), cityId: Number(cityId) }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) {
         setError(json.error || "Could not create the area.");
         return;

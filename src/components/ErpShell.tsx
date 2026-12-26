@@ -46,6 +46,7 @@ import {
   ChevronsUpDown,
   Search,
 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 interface NavItem {
   label: string;
@@ -226,7 +227,7 @@ export default function ErpShell({
     queryFn: async () => {
       const res = await fetch("/api/auth/me");
       if (!res.ok) return { user: null };
-      return res.json();
+      return readJson(res);
     },
   });
 
