@@ -1,136 +1,148 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
-import {
-  donors,
-  donees,
-  employees,
-  accounts,
-  costCenters,
-  countries,
-  cities,
-  campaigns,
-  leads,
-} from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit } from "@/lib/audit";
+import { normalizePayloadForTable } from "@/lib/crud";
+import { toUserMessage } from "@/lib/api-errors";
+import { TABLE_REGISTRY, tableColumns } from "@/lib/table-schema";
+
+/**
+ * Bulk database upload.
+ *
+ * The import targets, the CSV templates and the actual inserts are all derived
+ * from `TABLE_REGISTRY` (`src/lib/table-schema.ts`), so a downloaded template
+ * carries **every** column of the table and every one of those columns is
+ * persisted on upload — not just the handful the UI happens to show.
+ */
+
+const TARGET_KEYS = [
+  "donors",
+  "donees",
+  "employees",
+  "accounts",
+  "costCenters",
+  "countries",
+  "cities",
+  "campaigns",
+  "leads",
+] as const;
+
+const MAX_IMPORT_ROWS = 5_000;
+const IMPORT_BATCH_SIZE = 250;
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+export async function GET() {
+  const auth = await requireAccess("database", "import");
+  if ("error" in auth) return auth.error;
+
+  return NextResponse.json({
+    targets: TARGET_KEYS.map((key) => ({
+      key,
+      label: TABLE_REGISTRY[key]?.label ?? key,
+    })),
+  });
+}
 
 export async function POST(req: NextRequest) {
   const auth = await requireAccess("database", "import");
   if ("error" in auth) return auth.error;
 
   try {
-    const { target, rows } = await req.json();
-    if (!target || !Array.isArray(rows) || rows.length === 0) {
+    const body = await req.json();
+    const target = String(body?.target ?? "");
+    const rows: Record<string, unknown>[] = Array.isArray(body?.rows) ? body.rows : [];
+
+    const definition = TABLE_REGISTRY[target];
+    if (!definition || !(TARGET_KEYS as readonly string[]).includes(target)) {
+      return NextResponse.json(
+        { error: `Unknown import target "${target}".` },
+        { status: 400 }
+      );
+    }
+    if (rows.length === 0) {
       return NextResponse.json(
         { error: "Target table and non-empty rows array are required." },
         { status: 400 }
       );
     }
-
-    let count = 0;
-    for (const r of rows) {
-      switch (target) {
-        case "donors":
-          await db.insert(donors).values({
-            name: String(r.name || "Unnamed Donor"),
-            donorType: String(r.donorType || "Individual"),
-            mobile: String(r.mobile || ""),
-            email: String(r.email || ""),
-            membershipNo: String(r.membershipNo || `IMP-${Date.now()}-${count}`),
-          });
-          count++;
-          break;
-        case "donees":
-          await db.insert(donees).values({
-            name: String(r.name || "Unnamed Donee"),
-            doneeType: String(r.doneeType || "Family"),
-            category: String(r.category || "Widow"),
-            problemType: String(r.problemType || "Poverty"),
-            status: String(r.status || "Active"),
-            phone: String(r.phone || ""),
-          });
-          count++;
-          break;
-        case "employees":
-          await db.insert(employees).values({
-            code: String(r.code || `EMP-IMP-${count + 1}`),
-            fullName: String(r.fullName || "New Employee"),
-            designation: String(r.designation || "Staff"),
-            department: String(r.department || "Operations"),
-            dateOfJoining: String(r.dateOfJoining || new Date().toISOString().slice(0, 10)),
-            salary: String(r.salary || "45000"),
-          });
-          count++;
-          break;
-        case "accounts":
-          await db.insert(accounts).values({
-            code: String(r.code),
-            name: String(r.name),
-            type: String(r.type || "Expense"),
-            openingBalance: String(r.openingBalance || "0"),
-          });
-          count++;
-          break;
-        case "costCenters":
-          await db.insert(costCenters).values({
-            code: String(r.code),
-            name: String(r.name),
-            description: String(r.description || ""),
-          });
-          count++;
-          break;
-        case "countries":
-          await db.insert(countries).values({
-            name: String(r.name),
-            isoCode: String(r.isoCode || ""),
-            phoneCode: String(r.phoneCode || ""),
-          });
-          count++;
-          break;
-        case "cities":
-          await db.insert(cities).values({
-            name: String(r.name),
-            districtId: Number(r.districtId || 1),
-          });
-          count++;
-          break;
-        case "campaigns":
-          await db.insert(campaigns).values({
-            name: String(r.name),
-            slug: String(r.slug || String(r.name).toLowerCase().replace(/[^a-z0-9]+/g, "-")),
-            type: String(r.type || "Event"),
-            status: String(r.status || "Active"),
-            targetAmount: String(r.targetAmount || "100000"),
-          });
-          count++;
-          break;
-        case "leads":
-          await db.insert(leads).values({
-            name: String(r.name),
-            phone: String(r.phone || ""),
-            email: String(r.email || ""),
-            source: String(r.source || "Website"),
-            stage: String(r.stage || "New"),
-          });
-          count++;
-          break;
-        default:
-          return NextResponse.json({ error: `Unsupported target: ${target}` }, { status: 400 });
-      }
+    if (rows.length > MAX_IMPORT_ROWS) {
+      return NextResponse.json(
+        {
+          error: `Too many rows in one upload (${rows.length}). Please split the file into chunks of ${MAX_IMPORT_ROWS} rows or fewer.`,
+        },
+        { status: 400 }
+      );
     }
+
+    const columns = tableColumns(target) ?? [];
+
+    const prepared: Record<string, unknown>[] = [];
+    for (const [index, source] of rows.entries()) {
+      // Credentials can never be set through a CSV upload.
+      const raw: Record<string, unknown> = { ...source };
+      for (const column of columns) {
+        if (column.sensitive) delete raw[column.key];
+      }
+      // Tables with a natural slug (campaigns) derive it from the name.
+      if (columns.some((column) => column.key === "slug")) {
+        const slug = String(raw.slug ?? "").trim();
+        if (!slug && raw.name) {
+          raw.slug = String(raw.name)
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-|-$/g, "");
+        }
+      }
+
+      const normalized = normalizePayloadForTable(definition.table, raw, "create");
+
+      for (const column of columns) {
+        if (!column.required || column.readOnly) continue;
+        const value = raw[column.key];
+        if (value === undefined || value === null || value === "") {
+          throw new Error(
+            `Row ${index + 2}: "${column.label}" (column "${column.key}") is required.`
+          );
+        }
+      }
+      prepared.push(normalized);
+    }
+
+    const inserted = await db.transaction(async (tx) => {
+      const out: Record<string, unknown>[] = [];
+      for (const batch of chunk(prepared, IMPORT_BATCH_SIZE)) {
+        const res = (await tx
+          .insert(definition.table)
+          .values(batch as never)
+          .returning()) as unknown as Record<string, unknown>[];
+        out.push(...res);
+      }
+      return out;
+    });
 
     await logAudit({
       userId: auth.user.userId,
       userName: auth.user.fullName,
       module: "database",
-      action: "bulk_upload",
-      recordId: target,
-      summary: `Bulk uploaded ${count} records into ${target}`,
+      action: "import",
+      recordId: `bulk:${inserted.length}`,
+      summary: `Bulk uploaded ${inserted.length} ${definition.label} record(s)`,
     });
 
-    return NextResponse.json({ count }, { status: 201 });
+    return NextResponse.json(
+      { rows: inserted, count: inserted.length, columns: columns.map((c) => c.key) },
+      { status: 201 }
+    );
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Bulk import failed";
-    return NextResponse.json({ error: msg }, { status: 400 });
+    const message =
+      err instanceof Error && /^Row \d+:/.test(err.message)
+        ? err.message
+        : toUserMessage(err, "Upload failed. Please check the file contents.");
+    return NextResponse.json({ error: message }, { status: 400 });
   }
 }

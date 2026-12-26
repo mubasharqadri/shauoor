@@ -18,11 +18,13 @@ import {
   type ExportColumn,
 } from "@/lib/exports";
 import { useToast } from "./Providers";
+import { buildExportColumns, useTableColumns } from "@/hooks/use-table-columns";
 
 export default function ExportButtons({
   title,
   filename,
-  columns,
+  table,
+  columns = [],
   rows,
   fetchRows,
   thermalBuilder,
@@ -30,7 +32,14 @@ export default function ExportButtons({
 }: {
   title: string;
   filename: string;
-  columns: ExportColumn[];
+  /**
+   * Table registry key (e.g. `donors`). Columns are read from the table schema so
+   * exports always contain **every** column — the `columns` prop then only
+   * controls the preferred order and labels of the ones shown first.
+   */
+  table?: string;
+  /** Preferred columns/labels; missing table columns are appended automatically. */
+  columns?: ExportColumn[];
   /** Rows already on screen (used as a fallback). */
   rows?: object[];
   /**
@@ -47,8 +56,9 @@ export default function ExportButtons({
   showOrientationToggle?: boolean;
 }) {
   const { toast } = useToast();
+  const schema = useTableColumns(table);
   const [orientation, setOrientation] = useState<"portrait" | "landscape">(
-    columns.length > 6 ? "landscape" : "portrait"
+    columns.length > 6 || schema.columns.length > 6 ? "landscape" : "portrait"
   );
   const [busy, setBusy] = useState(false);
 
@@ -57,7 +67,22 @@ export default function ExportButtons({
     return data as Record<string, unknown>[];
   };
 
+  /**
+   * Effective export columns: the page's preferred columns first, then every
+   * remaining table column, then any extra scalar fields present in the data.
+   */
+  const buildColumns = (data: Record<string, unknown>[]): ExportColumn[] =>
+    buildExportColumns(
+      schema.columns,
+      columns,
+      data.length > 0 ? data : ((rows ?? []) as Record<string, unknown>[])
+    );
+
   const run = async (label: string, action: (data: Record<string, unknown>[]) => void | Promise<void>) => {
+    if (table && schema.isLoading) {
+      toast("The full column list is still loading — please try again in a moment.", "error");
+      return;
+    }
     setBusy(true);
     try {
       const data = await resolveRows();
@@ -97,7 +122,9 @@ export default function ExportButtons({
       <button
         type="button"
         disabled={busy}
-        onClick={() => run("Excel", (data) => exportExcel(filename, columns, data))}
+        onClick={() =>
+          run("Excel", (data) => exportExcel(filename, buildColumns(data), data))
+        }
         className={`${buttonClass} hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200`}
       >
         <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" /> Excel
@@ -105,7 +132,9 @@ export default function ExportButtons({
       <button
         type="button"
         disabled={busy}
-        onClick={() => run("PDF", (data) => exportPDF(title, columns, data, orientation))}
+        onClick={() =>
+          run("PDF", (data) => exportPDF(title, buildColumns(data), data, orientation))
+        }
         className={`${buttonClass} hover:bg-rose-50 hover:text-rose-800 hover:border-rose-200`}
       >
         <FileText className="w-3.5 h-3.5 text-rose-600" /> PDF
@@ -113,7 +142,9 @@ export default function ExportButtons({
       <button
         type="button"
         disabled={busy}
-        onClick={() => run("CSV", (data) => downloadCSV(filename, columns, data))}
+        onClick={() =>
+          run("CSV", (data) => downloadCSV(filename, buildColumns(data), data))
+        }
         className={`${buttonClass} hover:bg-slate-100`}
       >
         <Download className="w-3.5 h-3.5 text-slate-600" /> CSV
@@ -121,7 +152,9 @@ export default function ExportButtons({
       <button
         type="button"
         disabled={busy}
-        onClick={() => run("Print", (data) => printA4(title, columns, data, orientation))}
+        onClick={() =>
+          run("Print", (data) => printA4(title, buildColumns(data), data, orientation))
+        }
         className={`${buttonClass} hover:bg-slate-100`}
       >
         <Printer className="w-3.5 h-3.5 text-slate-700" /> Print A4

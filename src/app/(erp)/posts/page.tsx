@@ -8,6 +8,7 @@ const config: CrudPageConfig = {
   title: "Posts & Columns",
   subtitle: "Publish daily columns, ground reports, and stories to the public website",
   module: "posts",
+  tableKey: "posts",
   apiUrl: "/api/posts",
   defaultValues: { category: "Story", published: true, publishedAt: new Date().toISOString().slice(0, 10) },
   filterOptions: [{ key: "category", label: "Category", options: POST_CATEGORIES }],

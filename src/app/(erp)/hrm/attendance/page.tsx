@@ -186,6 +186,7 @@ export default function AttendancePage() {
           <ExportButtons
             title="Attendance Register"
             filename="attendance-register"
+            table="attendanceLogs"
             columns={[
               { key: "employeeCode", label: "Code" },
               { key: "employeeName", label: "Employee" },
@@ -448,6 +449,7 @@ export default function AttendancePage() {
         open={importOpen}
         onClose={() => setImportOpen(false)}
         title="Attendance"
+        table="attendanceLogs"
         templateColumns={[
           { key: "employeeId", label: "Employee ID" },
           { key: "date", label: "Date (YYYY-MM-DD)" },

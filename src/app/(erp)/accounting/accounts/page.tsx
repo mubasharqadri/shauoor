@@ -9,6 +9,7 @@ const config: CrudPageConfig = {
   title: "Chart of Accounts",
   subtitle: "Double-entry ledger accounts with control account & partner class configuration",
   module: "accounts",
+  tableKey: "accounts",
   apiUrl: "/api/accounting/accounts",
   defaultValues: { type: "Expense", openingBalance: "0", active: true, isControl: false, partnerClass: "" },
   filterOptions: [{ key: "type", label: "Type", options: ACCOUNT_TYPES }],

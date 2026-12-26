@@ -231,6 +231,7 @@ export default function DonationReceiptsPage() {
           <ExportButtons
             title="Donation Receipts"
             filename="donation-receipts"
+            table="donationReceipts"
             columns={exportCols}
             rows={rows as unknown as Record<string, unknown>[]}
             fetchRows={fetchAllRows}

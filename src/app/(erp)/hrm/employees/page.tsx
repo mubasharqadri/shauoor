@@ -9,6 +9,7 @@ const config: CrudPageConfig = {
   title: "Employees",
   subtitle: "HR profiles with NADRA CNIC verification, per-employee timings, qualifications, family & salary history",
   module: "employees",
+  tableKey: "employees",
   apiUrl: "/api/hrm/employees",
   defaultValues: {
     probationMonths: 3,

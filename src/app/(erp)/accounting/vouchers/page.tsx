@@ -214,6 +214,7 @@ export default function VouchersPage() {
           <ExportButtons
             title="Accounting Vouchers"
             filename="vouchers"
+            table="vouchers"
             columns={[
               { key: "voucherNo", label: "Voucher No" },
               { key: "voucherType", label: "Type" },
@@ -729,19 +730,23 @@ export default function VouchersPage() {
           { key: "voucherNo", label: "Voucher No" },
           { key: "voucherType", label: "Type" },
           { key: "voucherDate", label: "Date" },
+          { key: "narration", label: "Narration" },
+          { key: "accountId", label: "Account ID" },
           { key: "accountCode", label: "Account Code" },
           { key: "debit", label: "Debit" },
           { key: "credit", label: "Credit" },
-          { key: "narration", label: "Narration" },
+          { key: "costCenterId", label: "Cost Center ID" },
         ]}
         sampleRow={{
           voucherNo: "JV-2026-9001",
           voucherType: "JV",
           voucherDate: "2026-04-01",
+          narration: "Office stationery",
+          accountId: 1,
           accountCode: "5200",
           debit: 5000,
           credit: 0,
-          narration: "Office stationery",
+          costCenterId: "",
         }}
         onUpload={async (importRows) => {
           const res = await fetch("/api/accounting/vouchers", {

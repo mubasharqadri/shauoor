@@ -125,8 +125,9 @@ export async function POST(req: NextRequest) {
     for (const r of body.importRows) {
       const empId = Number(r.employeeId);
       const [emp] = await db.select().from(employees).where(eq(employees.id, empId)).limit(1);
-      const officeIn = emp?.timeIn || "09:00";
-      const officeOut = emp?.timeOut || "17:00";
+      // An uploaded file may carry its own office timings; fall back to the employee.
+      const officeIn = String(r.officeTimeIn || emp?.timeIn || "09:00");
+      const officeOut = String(r.officeTimeOut || emp?.timeOut || "17:00");
       const clearTimes = r.status === "Absent" || r.status === "Leave";
       const checkIn = clearTimes ? "" : r.checkIn || "";
       const checkOut = clearTimes ? "" : r.checkOut || "";
