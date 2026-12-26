@@ -18,11 +18,14 @@ export async function GET(req: NextRequest) {
     }
     return NextResponse.json({ post });
   }
-  const allPosts = await db
-    .select()
-    .from(posts)
-    .where(eq(posts.published, true))
-    .orderBy(desc(posts.id));
-  const gallery = await db.select().from(mediaAssets).orderBy(desc(mediaAssets.id));
+  const [allPosts, gallery] = await Promise.all([
+    db
+      .select()
+      .from(posts)
+      .where(eq(posts.published, true))
+      .orderBy(desc(posts.id))
+      .limit(100),
+    db.select().from(mediaAssets).orderBy(desc(mediaAssets.id)).limit(100),
+  ]);
   return NextResponse.json({ posts: allPosts, gallery });
 }

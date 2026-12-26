@@ -3,9 +3,23 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import { useToast } from "@/components/Providers";
 import { LEAVE_TYPES } from "@/lib/options";
 import { Plus, Check, X, Trash2 } from "lucide-react";
+import { useListQuery } from "@/hooks/use-list-query";
+
+interface LeaveListRow {
+  id: number;
+  employeeName: string;
+  leaveType: string;
+  fromDate: string;
+  toDate: string;
+  days: number;
+  reason: string;
+  status: string;
+}
 
 export default function LeavesPage() {
   const { toast } = useToast();
@@ -20,15 +34,19 @@ export default function LeavesPage() {
     reason: "",
   });
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["leaves"],
-    queryFn: async () => (await fetch("/api/hrm/leaves")).json(),
-  });
-  const { data: empData } = useQuery<{ rows: Array<{ id: number; fullName: string }> }>({
-    queryKey: ["employees-mini"],
-    queryFn: async () => (await fetch("/api/hrm/employees")).json(),
-  });
-
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    setPage,
+    setPageSize,
+    refresh,
+  } = useListQuery<LeaveListRow>({ url: "/api/hrm/leaves", pageSize: 25 });
   const createMut = useMutation({
     mutationFn: async () => {
       const res = await fetch("/api/hrm/leaves", {
@@ -39,7 +57,7 @@ export default function LeavesPage() {
       if (!res.ok) throw new Error("Failed");
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["leaves"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast("Leave application submitted");
       setModalOpen(false);
     },
@@ -54,12 +72,11 @@ export default function LeavesPage() {
       });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["leaves"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast("Leave status updated");
     },
   });
 
-  const rows = data?.rows || [];
 
   return (
     <ErpShell
@@ -75,7 +92,12 @@ export default function LeavesPage() {
       }
     >
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        {isLoading ? (
+        {error ? (
+          <div className="p-8 text-center text-sm text-rose-600">
+            {error}
+            <button onClick={refresh} className="ml-2 underline font-semibold">Retry</button>
+          </div>
+        ) : isLoading ? (
           <div className="p-8 text-center text-sm text-slate-500">Loading leaves...</div>
         ) : (
           <div className="overflow-x-auto">
@@ -92,7 +114,7 @@ export default function LeavesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((l: { id: number; employeeName: string; leaveType: string; fromDate: string; toDate: string; days: number; reason: string; status: string }) => (
+                {rows.map((l) => (
                   <tr key={l.id}>
                     <td className="px-4 py-3 font-semibold">{l.employeeName}</td>
                     <td className="px-4 py-3">{l.leaveType}</td>
@@ -135,7 +157,7 @@ export default function LeavesPage() {
                         <button
                           onClick={async () => {
                             await fetch(`/api/hrm/leaves/${l.id}`, { method: "DELETE" });
-                            qc.invalidateQueries({ queryKey: ["leaves"] });
+                            qc.invalidateQueries({ queryKey: ["list"] });
                           }}
                           className="p-1.5 rounded text-rose-600 hover:bg-rose-50"
                         >
@@ -148,6 +170,19 @@ export default function LeavesPage() {
               </tbody>
             </table>
           </div>
+        )}
+
+        {total > 0 && (
+          <Pagination
+            total={total}
+            page={page}
+            pageSize={pageSize}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+            isLoading={isFetching}
+            itemLabel="leave applications"
+          />
         )}
       </div>
 
@@ -166,12 +201,14 @@ export default function LeavesPage() {
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Employee *</label>
-              <select required value={form.employeeId} onChange={(e) => setForm({ ...form, employeeId: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                <option value="">Select Employee...</option>
-                {(empData?.rows || []).map((em) => (
-                  <option key={em.id} value={String(em.id)}>{em.fullName}</option>
-                ))}
-              </select>
+              <LookupSelect
+                entity="employees"
+                required
+                value={form.employeeId}
+                onChange={(value) => setForm({ ...form, employeeId: value })}
+                placeholder="Select Employee..."
+                emptyLabel="Clear employee"
+              />
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Leave Type</label>

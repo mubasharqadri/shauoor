@@ -4,9 +4,12 @@ import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
 import ExportButtons from "@/components/ExportButtons";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
 import { useToast } from "@/components/Providers";
 import { formatNum, printReceiptA4, printThermal } from "@/lib/exports";
+import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
   Search,
@@ -61,7 +64,6 @@ interface ReceiptRow {
 export default function DonationReceiptsPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [viewReceipt, setViewReceipt] = useState<ReceiptRow | null>(null);
   const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
@@ -89,28 +91,22 @@ export default function DonationReceiptsPage() {
     ],
   });
 
-  const { data, isLoading } = useQuery<{ rows: ReceiptRow[] }>({
-    queryKey: ["receipts", search],
-    queryFn: async () => {
-      const res = await fetch(`/api/donations/receipts?q=${encodeURIComponent(search)}`);
-      return res.json();
-    },
-  });
-
-  const { data: donorsData } = useQuery<{ rows: Array<{ id: number; name: string; membershipNo: string }> }>({
-    queryKey: ["donors-mini"],
-    queryFn: async () => (await fetch("/api/donations/donors")).json(),
-  });
-
-  const { data: doneesData } = useQuery<{ rows: Array<{ id: number; name: string; guardianName: string; category: string }> }>({
-    queryKey: ["donees-mini"],
-    queryFn: async () => (await fetch("/api/donations/donees")).json(),
-  });
-
-  const { data: locData } = useQuery<{ costCenters: Array<{ id: number; name: string }> }>({
-    queryKey: ["setup-locations"],
-    queryFn: async () => (await fetch("/api/setup/locations")).json(),
-  });
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    searchInput,
+    setSearch,
+    setPage,
+    setPageSize,
+    fetchAllRows,
+    refresh,
+  } = useListQuery<ReceiptRow>({ url: "/api/donations/receipts", pageSize: 25 });
 
   const createMutation = useMutation({
     mutationFn: async () => {
@@ -124,7 +120,7 @@ export default function DonationReceiptsPage() {
       return json;
     },
     onSuccess: (json) => {
-      qc.invalidateQueries({ queryKey: ["receipts"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast(`Receipt ${json.row.receiptNo} saved & voucher ${json.row.voucherNo} posted!`);
       setModalOpen(false);
     },
@@ -141,7 +137,7 @@ export default function DonationReceiptsPage() {
       if (!res.ok) throw new Error("Cancel failed");
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["receipts"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast("Receipt and linked voucher cancelled");
     },
   });
@@ -152,7 +148,8 @@ export default function DonationReceiptsPage() {
       if (!res.ok) throw new Error("Delete failed");
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["receipts"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
+      if (rows.length === 1 && page > 1) setPage(page - 1);
       toast("Receipt deleted");
     },
   });
@@ -167,7 +164,6 @@ export default function DonationReceiptsPage() {
     }
   };
 
-  const rows = data?.rows || [];
   const exportCols = [
     { key: "receiptNo", label: "Receipt No" },
     { key: "receiptDate", label: "Date" },
@@ -225,7 +221,7 @@ export default function DonationReceiptsPage() {
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={search}
+              value={searchInput}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search receipt no, donor, voucher..."
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm"
@@ -236,11 +232,19 @@ export default function DonationReceiptsPage() {
             filename="donation-receipts"
             columns={exportCols}
             rows={rows as unknown as Record<string, unknown>[]}
+            fetchRows={fetchAllRows}
           />
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          {isLoading ? (
+          {error ? (
+            <div className="p-8 text-center text-sm text-rose-600">
+              {error}
+              <button onClick={refresh} className="ml-2 underline font-semibold">
+                Retry
+              </button>
+            </div>
+          ) : isLoading ? (
             <div className="p-8 text-center text-sm text-slate-500">Loading receipts...</div>
           ) : rows.length === 0 ? (
             <div className="p-12 text-center text-sm text-slate-500">No receipts found.</div>
@@ -356,6 +360,19 @@ export default function DonationReceiptsPage() {
               </table>
             </div>
           )}
+
+          {total > 0 && (
+            <Pagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              isLoading={isFetching}
+              itemLabel="receipts"
+            />
+          )}
         </div>
       </div>
 
@@ -383,19 +400,14 @@ export default function DonationReceiptsPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Donor *</label>
-                  <select
+                  <LookupSelect
+                    entity="donors"
                     required
                     value={form.donorId}
-                    onChange={(e) => setForm({ ...form, donorId: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                  >
-                    <option value="">Select Donor...</option>
-                    {(donorsData?.rows || []).map((d) => (
-                      <option key={d.id} value={String(d.id)}>
-                        {d.name} ({d.membershipNo || "No ID"})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(value) => setForm({ ...form, donorId: value })}
+                    placeholder="Select Donor..."
+                    emptyLabel="Clear donor"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Receipt Date *</label>
@@ -420,18 +432,13 @@ export default function DonationReceiptsPage() {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Fund / Cost Center</label>
-                  <select
+                  <LookupSelect
+                    entity="costCenters"
                     value={form.costCenterId}
-                    onChange={(e) => setForm({ ...form, costCenterId: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                  >
-                    <option value="">General Fund</option>
-                    {(locData?.costCenters || []).map((cc) => (
-                      <option key={cc.id} value={String(cc.id)}>
-                        {cc.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(value) => setForm({ ...form, costCenterId: value })}
+                    placeholder="General Fund"
+                    emptyLabel="General Fund (no cost center)"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Instrument / Cheque No</label>
@@ -479,22 +486,17 @@ export default function DonationReceiptsPage() {
                   <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 items-end">
                     <div className="sm:col-span-3">
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">Donee</label>
-                      <select
+                      <LookupSelect
+                        entity="donees"
                         value={line.doneeId}
-                        onChange={(e) => {
+                        onChange={(value) => {
                           const updated = [...form.lines];
-                          updated[idx].doneeId = e.target.value;
+                          updated[idx].doneeId = value;
                           setForm({ ...form, lines: updated });
                         }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white"
-                      >
-                        <option value="">General Welfare</option>
-                        {(doneesData?.rows || []).map((dn) => (
-                          <option key={dn.id} value={String(dn.id)}>
-                            {dn.name} ({dn.guardianName || dn.category})
-                          </option>
-                        ))}
-                      </select>
+                        placeholder="General Welfare"
+                        emptyLabel="General Welfare (no specific donee)"
+                      />
                     </div>
                     <div className="sm:col-span-2">
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">Category</label>

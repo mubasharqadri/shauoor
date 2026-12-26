@@ -3,10 +3,25 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
 import { useToast } from "@/components/Providers";
 import { formatNum } from "@/lib/exports";
 import { Plus, X, Trash2 } from "lucide-react";
+import { useListQuery } from "@/hooks/use-list-query";
+
+interface LoanListRow {
+  id: number;
+  employeeName: string;
+  amount: string;
+  installments: number;
+  monthlyDeduction: string;
+  remainingAmount: string;
+  status: string;
+  voucherId: number | null;
+  voucherNo: string;
+}
 
 export default function LoansPage() {
   const { toast } = useToast();
@@ -20,15 +35,19 @@ export default function LoansPage() {
     startDate: new Date().toISOString().slice(0, 10),
   });
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["loans"],
-    queryFn: async () => (await fetch("/api/hrm/loans")).json(),
-  });
-  const { data: empData } = useQuery<{ rows: Array<{ id: number; fullName: string; salary: string; status: string }> }>({
-    queryKey: ["employees-mini"],
-    queryFn: async () => (await fetch("/api/hrm/employees")).json(),
-  });
-
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    setPage,
+    setPageSize,
+    refresh,
+  } = useListQuery<LoanListRow>({ url: "/api/hrm/loans", pageSize: 25 });
   const createMut = useMutation({
     mutationFn: async () => {
       const res = await fetch("/api/hrm/loans", {
@@ -41,14 +60,13 @@ export default function LoansPage() {
       return json;
     },
     onSuccess: (json) => {
-      qc.invalidateQueries({ queryKey: ["loans"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast(`Loan issued! Voucher: ${json.row?.voucherNo || ""}`);
       setModalOpen(false);
     },
     onError: (err) => toast((err as Error).message, "error"),
   });
 
-  const rows = data?.rows || [];
 
   return (
     <ErpShell
@@ -64,7 +82,12 @@ export default function LoansPage() {
       }
     >
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        {isLoading ? (
+        {error ? (
+          <div className="p-8 text-center text-sm text-rose-600">
+            {error}
+            <button onClick={refresh} className="ml-2 underline font-semibold">Retry</button>
+          </div>
+        ) : isLoading ? (
           <div className="p-8 text-center text-sm text-slate-500">Loading loans...</div>
         ) : (
           <div className="overflow-x-auto">
@@ -82,7 +105,7 @@ export default function LoansPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((l: { id: number; employeeName: string; amount: string; installments: number; monthlyDeduction: string; remainingAmount: string; status: string; voucherId: number | null; voucherNo: string }) => (
+                {rows.map((l) => (
                   <tr key={l.id}>
                     <td className="px-4 py-3 font-semibold">{l.employeeName}</td>
                     <td className="px-4 py-3 text-right font-mono font-bold">{formatNum(l.amount)}</td>
@@ -101,7 +124,7 @@ export default function LoansPage() {
                       <button
                         onClick={async () => {
                           await fetch(`/api/hrm/loans/${l.id}`, { method: "DELETE" });
-                          qc.invalidateQueries({ queryKey: ["loans"] });
+                          qc.invalidateQueries({ queryKey: ["list"] });
                         }}
                         className="p-1.5 text-rose-600 hover:bg-rose-50 rounded"
                       >
@@ -113,6 +136,19 @@ export default function LoansPage() {
               </tbody>
             </table>
           </div>
+        )}
+
+        {total > 0 && (
+          <Pagination
+            total={total}
+            page={page}
+            pageSize={pageSize}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+            isLoading={isFetching}
+            itemLabel="staff loans"
+          />
         )}
       </div>
 
@@ -131,14 +167,14 @@ export default function LoansPage() {
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Employee *</label>
-              <select required value={form.employeeId} onChange={(e) => setForm({ ...form, employeeId: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                <option value="">Select Employee...</option>
-                {(empData?.rows || []).map((em) => (
-                  <option key={em.id} value={String(em.id)}>
-                    {em.fullName} (Salary: {formatNum(em.salary)} · {em.status})
-                  </option>
-                ))}
-              </select>
+              <LookupSelect
+                entity="employees"
+                required
+                value={form.employeeId}
+                onChange={(value) => setForm({ ...form, employeeId: value })}
+                placeholder="Select Employee..."
+                emptyLabel="Clear employee"
+              />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>

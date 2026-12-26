@@ -4,9 +4,12 @@ import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
 import ExportButtons from "@/components/ExportButtons";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
 import { useToast } from "@/components/Providers";
 import { formatNum, printDisbursementA4 } from "@/lib/exports";
+import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
   Search,
@@ -46,7 +49,6 @@ interface BatchRow {
 export default function DisbursementsPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
 
@@ -74,35 +76,24 @@ export default function DisbursementsPage() {
     ],
   });
 
-  const { data, isLoading } = useQuery<{ rows: BatchRow[] }>({
-    queryKey: ["disbursements", search],
-    queryFn: async () =>
-      (await fetch(`/api/donations/disbursements?q=${encodeURIComponent(search)}`)).json(),
-  });
-
-  const { data: receiptsData } = useQuery<{
-    rows: Array<{
-      id: number;
-      receiptNo: string;
-      receiptDate: string;
-      donorId: number;
-      donorName: string;
-      fundName: string;
-      lines: Array<{ doneeId: number | null; doneeName: string; category: string }>;
-    }>;
-  }>({
-    queryKey: ["receipts-mini"],
-    queryFn: async () => (await fetch("/api/donations/receipts")).json(),
-  });
-
-  const { data: doneesData } = useQuery<{ rows: Array<{ id: number; name: string; category: string }> }>({
-    queryKey: ["donees-mini"],
-    queryFn: async () => (await fetch("/api/donations/donees")).json(),
-  });
-
-  const { data: locData } = useQuery<{ costCenters: Array<{ id: number; name: string }> }>({
-    queryKey: ["setup-locations"],
-    queryFn: async () => (await fetch("/api/setup/locations")).json(),
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    searchInput,
+    setSearch,
+    setPage,
+    setPageSize,
+    fetchAllRows,
+    refresh,
+  } = useListQuery<BatchRow>({
+    url: "/api/donations/disbursements",
+    pageSize: 25,
   });
 
   const createMutation = useMutation({
@@ -152,7 +143,6 @@ export default function DisbursementsPage() {
     },
   });
 
-  const rows = data?.rows || [];
   const exportCols = [
     { key: "batchNo", label: "Batch No" },
     { key: "title", label: "Title" },
@@ -182,7 +172,7 @@ export default function DisbursementsPage() {
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={search}
+              value={searchInput}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search batch no, title, status..."
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm"
@@ -193,11 +183,17 @@ export default function DisbursementsPage() {
             filename="disbursements"
             columns={exportCols}
             rows={rows as unknown as Record<string, unknown>[]}
+            fetchRows={fetchAllRows}
           />
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          {isLoading ? (
+          {error ? (
+            <div className="p-8 text-center text-sm text-rose-600">
+              {error}
+              <button onClick={refresh} className="ml-2 underline font-semibold">Retry</button>
+            </div>
+          ) : isLoading ? (
             <div className="p-8 text-center text-sm text-slate-500">Loading disbursement batches...</div>
           ) : (
             <div className="overflow-x-auto sticky-hscroll">
@@ -321,6 +317,19 @@ export default function DisbursementsPage() {
               </table>
             </div>
           )}
+
+          {total > 0 && (
+            <Pagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              isLoading={isFetching}
+              itemLabel="batches"
+            />
+          )}
         </div>
       </div>
 
@@ -375,18 +384,13 @@ export default function DisbursementsPage() {
                 </div>
                 <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">Fund / Program</label>
-                  <select
+                  <LookupSelect
+                    entity="costCenters"
                     value={form.costCenterId}
-                    onChange={(e) => setForm({ ...form, costCenterId: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                  >
-                    <option value="">General Welfare</option>
-                    {(locData?.costCenters || []).map((c) => (
-                      <option key={c.id} value={String(c.id)}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(value) => setForm({ ...form, costCenterId: value })}
+                    placeholder="General Welfare"
+                    emptyLabel="General Welfare (no cost center)"
+                  />
                 </div>
               </div>
 
@@ -425,64 +429,83 @@ export default function DisbursementsPage() {
                   <div key={idx} className="grid sm:grid-cols-12 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 items-end">
                     <div className="sm:col-span-4">
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">Source Receipt Ref</label>
-                      <select
+                      <LookupSelect
+                        entity="receipts"
                         value={line.receiptId}
-                        onChange={(e) => {
-                          const rcp = (receiptsData?.rows || []).find(
-                            (r) => String(r.id) === e.target.value
-                          );
+                        onChange={(value) => {
                           const updated = [...form.lines];
-                          updated[idx].receiptId = e.target.value;
-                          if (rcp) {
-                            updated[idx].receiptNo = rcp.receiptNo;
-                            updated[idx].receiptDate = rcp.receiptDate;
-                            updated[idx].donorId = String(rcp.donorId);
-                            updated[idx].donorName = rcp.donorName;
-                            updated[idx].programName = rcp.fundName || "General";
-                            if (rcp.lines[0]?.doneeId) {
-                              updated[idx].doneeId = String(rcp.lines[0].doneeId);
-                              updated[idx].doneeName = rcp.lines[0].doneeName;
-                              updated[idx].doneeCategory = rcp.lines[0].category;
-                            }
-                          }
+                          updated[idx].receiptId = value;
                           setForm({ ...form, lines: updated });
                         }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white"
-                      >
-                        <option value="">Select Receipt (optional)...</option>
-                        {(receiptsData?.rows || []).map((r) => (
-                          <option key={r.id} value={String(r.id)}>
-                            {r.receiptNo} — {r.donorName}
-                          </option>
-                        ))}
-                      </select>
+                        onSelect={async (option) => {
+                          if (!option) return;
+                          try {
+                            // Hydrate the full receipt (donor, fund, first donee)
+                            // only when a receipt is actually picked.
+                            const res = await fetch(`/api/donations/receipts/${option.id}`);
+                            if (!res.ok) return;
+                            const json = await res.json();
+                            const receipt = json.row;
+                            if (!receipt) return;
+                            setForm((previous) => {
+                              const updated = [...previous.lines];
+                              const target = updated[idx];
+                              if (!target) return previous;
+                              target.receiptNo = receipt.receiptNo ?? "";
+                              target.receiptDate = receipt.receiptDate ?? "";
+                              target.donorId = String(receipt.donorId ?? "");
+                              target.donorName = receipt.donorName ?? "";
+                              target.programName = receipt.fundName || "General";
+                              const firstLine = receipt.lines?.[0];
+                              if (firstLine?.doneeId) {
+                                target.doneeId = String(firstLine.doneeId);
+                                target.doneeName = firstLine.doneeName ?? "";
+                                target.doneeCategory = firstLine.category ?? "";
+                              }
+                              return { ...previous, lines: updated };
+                            });
+                          } catch {
+                            /* hydration is best-effort; the line can be filled manually */
+                          }
+                        }}
+                        placeholder="Search receipt no..."
+                        emptyLabel="No receipt reference"
+                      />
                     </div>
                     <div className="sm:col-span-4">
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">Donee *</label>
-                      <select
+                      <LookupSelect
+                        entity="donees"
                         required
                         value={line.doneeId}
-                        onChange={(e) => {
-                          const dn = (doneesData?.rows || []).find(
-                            (d) => String(d.id) === e.target.value
-                          );
+                        onChange={(value) => {
                           const updated = [...form.lines];
-                          updated[idx].doneeId = e.target.value;
-                          if (dn) {
-                            updated[idx].doneeName = dn.name;
-                            updated[idx].doneeCategory = dn.category;
-                          }
+                          updated[idx].doneeId = value;
                           setForm({ ...form, lines: updated });
                         }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white"
-                      >
-                        <option value="">Select Donee...</option>
-                        {(doneesData?.rows || []).map((d) => (
-                          <option key={d.id} value={String(d.id)}>
-                            {d.name} ({d.category})
-                          </option>
-                        ))}
-                      </select>
+                        onSelect={async (option) => {
+                          if (!option) return;
+                          try {
+                            const res = await fetch(`/api/donations/donees/${option.id}`);
+                            if (!res.ok) return;
+                            const json = await res.json();
+                            const donee = json.row;
+                            if (!donee) return;
+                            setForm((previous) => {
+                              const updated = [...previous.lines];
+                              const target = updated[idx];
+                              if (!target) return previous;
+                              target.doneeName = donee.name ?? option.label;
+                              target.doneeCategory = donee.category ?? "";
+                              return { ...previous, lines: updated };
+                            });
+                          } catch {
+                            /* best-effort hydration */
+                          }
+                        }}
+                        placeholder="Search donee..."
+                        emptyLabel="Clear donee"
+                      />
                     </div>
                     <div className="sm:col-span-3">
                       <label className="block text-[11px] font-semibold text-slate-600 mb-1">Paid Amount (PKR) *</label>

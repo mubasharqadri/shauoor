@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import { ArrowLeft } from "lucide-react";
+import AppImage from "@/components/AppImage";
 
 export default function StoryDetailPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -37,9 +38,10 @@ export default function StoryDetailPage() {
           <div className="bg-white rounded-2xl p-8 text-center text-sm">Story not found.</div>
         ) : (
           <article className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
-            <img
+            <AppImage
               src={post.coverImage || "/images/hero-welfare.png"}
               alt={post.title}
+              loading="eager"
               className="w-full h-72 object-cover"
             />
             <div className="p-6 sm:p-8 space-y-4">

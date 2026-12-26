@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { ensureSeeded } from "@/db/seed";
 import { donors } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { verifyPassword } from "@/lib/crypto";
+import { hashPassword, passwordNeedsRehash, verifyPassword } from "@/lib/crypto";
 import { DONOR_COOKIE_NAME, signPortalToken } from "@/lib/portalAuth";
 import { logAudit } from "@/lib/audit";
 
@@ -28,6 +28,13 @@ export async function POST(req: NextRequest) {
         { error: "Invalid portal credentials or portal access inactive." },
         { status: 401 }
       );
+    }
+
+    if (passwordNeedsRehash(donor.passwordHash)) {
+      await db
+        .update(donors)
+        .set({ passwordHash: hashPassword(String(password)) })
+        .where(eq(donors.id, donor.id));
     }
 
     const token = await signPortalToken({

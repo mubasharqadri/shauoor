@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useState } from "react";
-import * as XLSX from "xlsx";
 import { X, Upload, Download, CheckCircle2 } from "lucide-react";
 import { downloadCSV, type ExportColumn } from "@/lib/exports";
+import { readSpreadsheetObjects } from "@/lib/spreadsheet";
 
 export default function ImportModal({
   open,
@@ -31,29 +31,23 @@ export default function ImportModal({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: "array" });
-      const sheet = wb.Sheets[wb.SheetNames[0]];
-      const rawJson = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
-
-      // Map labels back to keys if user kept template header labels
-      const labelToKey = new Map<string, string>();
-      for (const col of templateColumns) {
-        labelToKey.set(col.label.toLowerCase(), col.key);
-        labelToKey.set(col.key.toLowerCase(), col.key);
+      const mapped = await readSpreadsheetObjects(file, templateColumns);
+      if (mapped.length === 0) {
+        setError("No data rows found. The first row must contain column headers.");
+        setParsedRows([]);
+        return;
       }
-
-      const mapped = rawJson.map((row) => {
-        const obj: Record<string, unknown> = {};
-        for (const [k, v] of Object.entries(row)) {
-          const targetKey = labelToKey.get(k.trim().toLowerCase()) || k;
-          obj[targetKey] = v;
-        }
-        return obj;
-      });
       setParsedRows(mapped);
-    } catch {
-      setError("Could not parse CSV/Excel file. Please use the template format.");
+    } catch (err) {
+      setParsedRows([]);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not parse the file. Please use the template format."
+      );
+    } finally {
+      // Allow re-selecting the same file (e.g. after fixing it in Excel).
+      e.target.value = "";
     }
   };
 
@@ -115,7 +109,7 @@ export default function ImportModal({
             </div>
             <input
               type="file"
-              accept=".csv,.xlsx,.xls"
+              accept=".csv,.xlsx"
               onChange={handleFile}
               className="hidden"
             />

@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useState } from "react";
-import * as XLSX from "xlsx";
 import ErpShell from "@/components/ErpShell";
 import { useToast } from "@/components/Providers";
+import { readSpreadsheetObjects } from "@/lib/spreadsheet";
 import { downloadCSV, type ExportColumn } from "@/lib/exports";
 import { Download, Upload, CheckCircle2 } from "lucide-react";
 
@@ -125,23 +125,23 @@ export default function DatabaseBulkUploadPage() {
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array" });
-    const raw = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[wb.SheetNames[0]]);
-    const labelMap = new Map<string, string>();
-    target.columns.forEach((c) => {
-      labelMap.set(c.label.toLowerCase(), c.key);
-      labelMap.set(c.key.toLowerCase(), c.key);
-    });
-    setRows(
-      raw.map((r) => {
-        const out: Record<string, unknown> = {};
-        Object.entries(r).forEach(([k, v]) => {
-          out[labelMap.get(k.trim().toLowerCase()) || k] = v;
-        });
-        return out;
-      })
-    );
+    try {
+      const mapped = await readSpreadsheetObjects(file, target.columns);
+      if (mapped.length === 0) {
+        toast("No data rows found. The first row must contain column headers.", "error");
+        setRows([]);
+        return;
+      }
+      setRows(mapped);
+    } catch (err) {
+      setRows([]);
+      toast(
+        err instanceof Error ? err.message : "Could not read the selected file.",
+        "error"
+      );
+    } finally {
+      e.target.value = "";
+    }
   };
 
   const handleUpload = async () => {
@@ -212,7 +212,7 @@ export default function DatabaseBulkUploadPage() {
             <div className="text-sm font-bold text-slate-800">
               Select CSV or Excel (.xlsx) file for {target.label}
             </div>
-            <input type="file" accept=".csv,.xlsx,.xls" onChange={handleFile} className="hidden" />
+            <input type="file" accept=".csv,.xlsx" onChange={handleFile} className="hidden" />
           </label>
 
           {rows.length > 0 && (

@@ -3,30 +3,47 @@ import { db } from "@/db";
 import { attendanceLogs, employees, remoteWorkRequests } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit } from "@/lib/audit";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
+import { toUserMessage } from "@/lib/api-errors";
+
+/** Cap on rows returned to the approvals table; the count is always exact. */
+const REMOTE_LIMIT = 200;
 
 export async function GET() {
   const auth = await requireAccess("attendance", "view");
   if ("error" in auth) return auth.error;
 
-  const rows = await db
-    .select({
-      id: remoteWorkRequests.id,
-      employeeId: remoteWorkRequests.employeeId,
-      employeeName: employees.fullName,
-      fromDate: remoteWorkRequests.fromDate,
-      toDate: remoteWorkRequests.toDate,
-      location: remoteWorkRequests.location,
-      reason: remoteWorkRequests.reason,
-      status: remoteWorkRequests.status,
-      approvedBy: remoteWorkRequests.approvedBy,
-      approvedAt: remoteWorkRequests.approvedAt,
-    })
-    .from(remoteWorkRequests)
-    .innerJoin(employees, eq(remoteWorkRequests.employeeId, employees.id))
-    .orderBy(desc(remoteWorkRequests.id));
+  try {
+    const [rows, totals] = await Promise.all([
+      db
+        .select({
+          id: remoteWorkRequests.id,
+          employeeId: remoteWorkRequests.employeeId,
+          employeeName: employees.fullName,
+          fromDate: remoteWorkRequests.fromDate,
+          toDate: remoteWorkRequests.toDate,
+          location: remoteWorkRequests.location,
+          reason: remoteWorkRequests.reason,
+          status: remoteWorkRequests.status,
+          approvedBy: remoteWorkRequests.approvedBy,
+          approvedAt: remoteWorkRequests.approvedAt,
+        })
+        .from(remoteWorkRequests)
+        .innerJoin(employees, eq(remoteWorkRequests.employeeId, employees.id))
+        .orderBy(desc(remoteWorkRequests.id))
+        .limit(REMOTE_LIMIT),
+      db.select({ value: sql<string>`count(*)` }).from(remoteWorkRequests),
+    ]);
 
-  return NextResponse.json({ rows });
+    const total = Number(totals[0]?.value ?? 0);
+    return NextResponse.json({ rows, total, truncated: total > rows.length });
+  } catch (err) {
+    console.error("GET remote work error:", err);
+    return NextResponse.json(
+      { error: toUserMessage(err, "Failed to fetch remote work requests.") },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {

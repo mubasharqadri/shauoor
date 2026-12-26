@@ -3,37 +3,94 @@ import { db } from "@/db";
 import { employeeAdvances, employees, attendanceLogs } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit } from "@/lib/audit";
-import { desc, eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
+import {
+  buildListResult,
+  combine,
+  containsSearch,
+  exactFilter,
+  orderByColumn,
+  pageWindow,
+  parseListParams,
+} from "@/lib/list-query";
+import { toUserMessage } from "@/lib/api-errors";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const auth = await requireAccess("advances", "view");
   if ("error" in auth) return auth.error;
 
-  const rows = await db
-    .select({
-      id: employeeAdvances.id,
-      employeeId: employeeAdvances.employeeId,
-      employeeName: employees.fullName,
-      employeeCode: employees.code,
-      employeeSalary: employees.salary,
-      employeeStatus: employees.status,
-      advanceType: employeeAdvances.advanceType,
-      monthKey: employeeAdvances.monthKey,
-      amount: employeeAdvances.amount,
-      reason: employeeAdvances.reason,
-      status: employeeAdvances.status,
-      approvedBy: employeeAdvances.approvedBy,
-      approvedAt: employeeAdvances.approvedAt,
-      voucherId: employeeAdvances.voucherId,
-      voucherNo: employeeAdvances.voucherNo,
-      createdAt: employeeAdvances.createdAt,
-    })
-    .from(employeeAdvances)
-    .innerJoin(employees, eq(employeeAdvances.employeeId, employees.id))
-    .orderBy(desc(employeeAdvances.id));
+  try {
+    const url = new URL(req.url);
+    const params = parseListParams(url, {
+      defaultPageSize: 25,
+      allowedSorts: ["employeeName", "status", "advanceType", "monthKey", "amount"],
+      defaultSort: "id",
+      defaultDir: "desc",
+      allowedFilters: ["status", "advanceType", "monthKey"],
+    });
 
-  return NextResponse.json({ rows });
+    const where = combine([
+      containsSearch(params.q, [employees.fullName, employees.code, employeeAdvances.advanceType, employeeAdvances.monthKey, employeeAdvances.status, employeeAdvances.reason]),
+      params.filters.status ? exactFilter(employeeAdvances.status, params.filters.status) : undefined,
+      params.filters.advanceType ? exactFilter(employeeAdvances.advanceType, params.filters.advanceType) : undefined,
+      params.filters.monthKey ? exactFilter(employeeAdvances.monthKey, params.filters.monthKey) : undefined,
+    ]);
+
+    const sortColumn =
+      params.sortKey === "employeeName" ? employees.fullName :
+      params.sortKey === "status" ? employeeAdvances.status :
+      params.sortKey === "advanceType" ? employeeAdvances.advanceType :
+      params.sortKey === "monthKey" ? employeeAdvances.monthKey :
+      params.sortKey === "amount" ? employeeAdvances.amount :
+      employeeAdvances.id;
+
+    const { limit, offset } = pageWindow(params);
+
+    const [rows, totalRows] = await Promise.all([
+      db
+        .select({
+          id: employeeAdvances.id,
+          employeeId: employeeAdvances.employeeId,
+          employeeName: employees.fullName,
+          employeeCode: employees.code,
+          employeeSalary: employees.salary,
+          employeeStatus: employees.status,
+          advanceType: employeeAdvances.advanceType,
+          monthKey: employeeAdvances.monthKey,
+          amount: employeeAdvances.amount,
+          reason: employeeAdvances.reason,
+          status: employeeAdvances.status,
+          approvedBy: employeeAdvances.approvedBy,
+          approvedAt: employeeAdvances.approvedAt,
+          voucherId: employeeAdvances.voucherId,
+          voucherNo: employeeAdvances.voucherNo,
+          createdAt: employeeAdvances.createdAt,
+        })
+        .from(employeeAdvances)
+        .innerJoin(employees, eq(employeeAdvances.employeeId, employees.id))
+        .where(where)
+        .orderBy(orderByColumn(sortColumn, params.sortDir))
+        .limit(limit)
+        .offset(offset),
+      db
+        .select({ value: count() })
+        .from(employeeAdvances)
+        .innerJoin(employees, eq(employeeAdvances.employeeId, employees.id))
+        .where(where),
+    ]);
+
+    return NextResponse.json(
+      buildListResult(rows, Number(totalRows[0]?.value ?? 0), params)
+    );
+  } catch (err) {
+    console.error("GET advances error:", err);
+    return NextResponse.json(
+      { error: toUserMessage(err, "Failed to fetch records.") },
+      { status: 500 }
+    );
+  }
 }
+
 
 export async function POST(req: NextRequest) {
   const auth = await requireAccess("advances", "create");

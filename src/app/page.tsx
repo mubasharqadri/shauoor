@@ -16,6 +16,7 @@ import {
   Compass,
   CheckCircle2,
 } from "lucide-react";
+import AppImage from "@/components/AppImage";
 
 interface HomePayload {
   company: { name: string; tagline: string } | null;
@@ -80,9 +81,10 @@ export default function HomePage() {
       {/* Hero Section */}
       <section className="relative bg-emerald-950 text-white overflow-hidden">
         <div className="absolute inset-0 opacity-20">
-          <img
+          <AppImage
             src="/images/hero-welfare.png"
             alt="Humanitarian Relief"
+            loading="eager"
             className="w-full h-full object-cover"
           />
         </div>
@@ -200,7 +202,7 @@ export default function HomePage() {
                 className="group bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md hover:border-emerald-300 transition flex flex-col"
               >
                 <div className="h-44 overflow-hidden bg-slate-100 relative">
-                  <img
+                  <AppImage
                     src={c.coverImage || "/images/hero-welfare.png"}
                     alt={c.name}
                     className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
@@ -314,7 +316,7 @@ export default function HomePage() {
               href={`/stories/${p.slug}`}
               className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md transition flex flex-col"
             >
-              <img
+              <AppImage
                 src={p.coverImage || "/images/hero-welfare.png"}
                 alt={p.title}
                 className="h-44 w-full object-cover"

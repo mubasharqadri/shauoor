@@ -8,6 +8,7 @@ import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import { formatPKR } from "@/lib/exports";
 import { ArrowLeft, Calendar, CheckCircle2 } from "lucide-react";
+import AppImage from "@/components/AppImage";
 
 export default function CampaignDetailPage() {
   const { slug } = useParams<{ slug: string }>();
@@ -41,9 +42,10 @@ export default function CampaignDetailPage() {
           </div>
         ) : (
           <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
-            <img
+            <AppImage
               src={c.coverImage || "/images/hero-welfare.png"}
               alt={c.name}
+              loading="eager"
               className="w-full h-72 object-cover"
             />
             <div className="p-6 sm:p-8 space-y-6">
@@ -100,7 +102,7 @@ export default function CampaignDetailPage() {
                   <div className="grid sm:grid-cols-2 gap-4">
                     {media.map((m: { id: number; url: string; title: string; caption: string }) => (
                       <div key={m.id} className="border border-slate-200 rounded-xl overflow-hidden">
-                        <img src={m.url} alt={m.title} className="h-40 w-full object-cover" />
+                        <AppImage src={m.url} alt={m.title} className="h-40 w-full object-cover" />
                         <div className="p-3 text-xs">
                           <div className="font-bold text-slate-900">{m.title}</div>
                           <div className="text-slate-600 mt-0.5">{m.caption}</div>

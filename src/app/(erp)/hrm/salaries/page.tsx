@@ -3,11 +3,38 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import Pagination from "@/components/Pagination";
+import { useListQuery } from "@/hooks/use-list-query";
 import ErpShell from "@/components/ErpShell";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
 import { useToast } from "@/components/Providers";
 import { formatNum } from "@/lib/exports";
 import { Plus, Sliders, Eye, Save } from "lucide-react";
+
+interface PayrollSlipRow {
+  id: number;
+  employeeName: string;
+  employeeCode: string;
+  department: string;
+  basicSalary: string;
+  allowances: string;
+  taxAmount: string;
+  loanDeduction: string;
+  otherDeductions: string;
+  netSalary: string;
+}
+
+interface PayrollRunRow {
+  id: number;
+  monthKey: string;
+  employeeCount: number;
+  totalGross: string;
+  totalTax: string;
+  totalDeductions: string;
+  totalNet: string;
+  voucherId: number | null;
+  slips: PayrollSlipRow[];
+}
 
 export default function SalariesPage() {
   const { toast } = useToast();
@@ -15,10 +42,19 @@ export default function SalariesPage() {
   const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
   const [showSlabs, setShowSlabs] = useState(false);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["salary-runs"],
-    queryFn: async () => (await fetch("/api/hrm/salaries")).json(),
-  });
+  const {
+    rows: runs,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    setPage,
+    setPageSize,
+    refresh,
+  } = useListQuery<PayrollRunRow>({ url: "/api/hrm/salaries", pageSize: 12 });
 
   const { data: slabsData } = useQuery({
     queryKey: ["tax-slabs"],
@@ -40,7 +76,6 @@ export default function SalariesPage() {
     },
   });
 
-  const runs = data?.rows || [];
   const slabs = slabsData?.rows || [];
 
   return (
@@ -92,33 +127,21 @@ export default function SalariesPage() {
         )}
 
         <div className="space-y-4">
-          {isLoading ? (
+          {error ? (
+            <div className="p-8 text-center text-sm text-rose-600 bg-white rounded-2xl border">
+              {error}
+              <button onClick={refresh} className="ml-2 underline font-semibold">Retry</button>
+            </div>
+          ) : isLoading ? (
             <div className="p-8 text-center text-sm text-slate-500 bg-white rounded-2xl border">
               Loading salary runs...
             </div>
+          ) : runs.length === 0 ? (
+            <div className="p-8 text-center text-sm text-slate-500 bg-white rounded-2xl border">
+              No payroll runs yet. Use “Generate Monthly Payroll” to create one.
+            </div>
           ) : (
-            runs.map((run: {
-              id: number;
-              monthKey: string;
-              employeeCount: number;
-              totalGross: string;
-              totalTax: string;
-              totalDeductions: string;
-              totalNet: string;
-              voucherId: number | null;
-              slips: Array<{
-                id: number;
-                employeeName: string;
-                employeeCode: string;
-                department: string;
-                basicSalary: string;
-                allowances: string;
-                taxAmount: string;
-                loanDeduction: string;
-                otherDeductions: string;
-                netSalary: string;
-              }>;
-            }) => (
+            runs.map((run) => (
               <div key={run.id} className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
                 <div className="px-5 py-4 bg-slate-50 border-b border-slate-200 flex flex-wrap justify-between items-center gap-3">
                   <div>
@@ -174,6 +197,19 @@ export default function SalariesPage() {
                 </div>
               </div>
             ))
+          )}
+
+          {total > 0 && (
+            <Pagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              isLoading={isFetching}
+              itemLabel="payroll runs"
+            />
           )}
         </div>
       </div>

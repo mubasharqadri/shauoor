@@ -2,9 +2,15 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Client, Pool } from "pg";
 import * as schema from "./schema";
 
+/**
+ * `next build` imports every route module to collect configuration, which must
+ * not require a live database. Runtime (including `next start`) still fails
+ * fast when DATABASE_URL is missing.
+ */
+const isBuildPhase = process.env.NEXT_PHASE === "phase-production-build";
 const databaseUrl = process.env.DATABASE_URL;
 
-if (!databaseUrl) {
+if (!databaseUrl && !isBuildPhase) {
   throw new Error("DATABASE_URL is required");
 }
 
@@ -32,7 +38,7 @@ function resolveSsl(url: string): false | { rejectUnauthorized: boolean } {
  */
 export function createDirectClient(): Client {
   return new Client({
-    connectionString: databaseUrl,
+    connectionString: databaseUrl as string,
     ssl: resolveSsl(databaseUrl as string),
     connectionTimeoutMillis: 15_000,
   });
@@ -45,8 +51,8 @@ const globalForDb = globalThis as typeof globalThis & {
 export const pool =
   globalForDb.__arenaNextJsPostgresqlPool ??
   new Pool({
-    connectionString: databaseUrl,
-    ssl: resolveSsl(databaseUrl),
+    connectionString: databaseUrl ?? "",
+    ssl: resolveSsl(databaseUrl ?? ""),
     // Keep serverless function instances light to avoid exhausting connections
     max: isServerless ? 3 : 10,
     idleTimeoutMillis: isServerless ? 10_000 : 30_000,

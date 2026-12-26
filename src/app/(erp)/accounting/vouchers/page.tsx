@@ -4,11 +4,14 @@ import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
 import ExportButtons from "@/components/ExportButtons";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import ImportModal from "@/components/ImportModal";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
 import { useToast } from "@/components/Providers";
 import { VOUCHER_TYPES } from "@/lib/options";
 import { formatNum, printVoucherA4 } from "@/lib/exports";
+import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
   Search,
@@ -35,10 +38,32 @@ interface VoucherLineDraft {
   analytical: Array<{ costCenterId: string; percentage: string }>;
 }
 
+interface VoucherLineRow {
+  accountCode: string;
+  accountName: string;
+  debit: string;
+  credit: string;
+  narration: string;
+  partnerName?: string;
+  costCenterName?: string;
+  analytical?: Array<{ costCenterName: string; percentage: string }>;
+}
+
+interface VoucherListRow {
+  id: number;
+  voucherNo: string;
+  voucherType: string;
+  voucherDate: string;
+  narration: string;
+  totalDebit: string;
+  totalCredit: string;
+  status: string;
+  lines: VoucherLineRow[];
+}
+
 export default function VouchersPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [search, setSearch] = useState("");
   const [wizardStep, setWizardStep] = useState<0 | 1 | 2>(0); // 0=closed, 1=type, 2=lines
   const [voucherType, setVoucherType] = useState("JV");
   const [voucherDate, setVoucherDate] = useState(new Date().toISOString().slice(0, 10));
@@ -52,35 +77,29 @@ export default function VouchersPage() {
   const [editModal, setEditModal] = useState<{ id: number; voucherNo: string; voucherDate: string; narration: string } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["vouchers", search],
-    queryFn: async () =>
-      (await fetch(`/api/accounting/vouchers?q=${encodeURIComponent(search)}`)).json(),
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    searchInput,
+    setSearch,
+    setPage,
+    setPageSize,
+    fetchAllRows,
+    refresh,
+  } = useListQuery<VoucherListRow>({
+    url: "/api/accounting/vouchers",
+    pageSize: 25,
   });
 
   const { data: accData } = useQuery<{ rows: Array<{ id: number; code: string; name: string; type: string }> }>({
     queryKey: ["accounts-mini"],
     queryFn: async () => (await fetch("/api/accounting/accounts")).json(),
-  });
-
-  const { data: locData } = useQuery<{ costCenters: Array<{ id: number; name: string }> }>({
-    queryKey: ["setup-locations"],
-    queryFn: async () => (await fetch("/api/setup/locations")).json(),
-  });
-
-  const { data: donorsData } = useQuery<{ rows: Array<{ id: number; name: string }> }>({
-    queryKey: ["donors-mini"],
-    queryFn: async () => (await fetch("/api/donations/donors")).json(),
-  });
-
-  const { data: doneesData } = useQuery<{ rows: Array<{ id: number; name: string }> }>({
-    queryKey: ["donees-mini"],
-    queryFn: async () => (await fetch("/api/donations/donees")).json(),
-  });
-
-  const { data: vendorsData } = useQuery<{ rows: Array<{ id: number; name: string }> }>({
-    queryKey: ["vendors-mini"],
-    queryFn: async () => (await fetch("/api/vendors")).json(),
   });
 
   const totalDebit = lines.reduce((s, l) => s + Number(l.debit || 0), 0);
@@ -143,7 +162,6 @@ export default function VouchersPage() {
     },
   });
 
-  const rows = data?.rows || [];
   const accountsByType = ["Asset", "Liability", "Equity", "Income", "Expense"].map((t) => ({
     type: t,
     items: (accData?.rows || []).filter((a) => a.type === t),
@@ -186,7 +204,7 @@ export default function VouchersPage() {
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={search}
+              value={searchInput}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search voucher no, type, narration..."
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm"
@@ -204,11 +222,17 @@ export default function VouchersPage() {
               { key: "status", label: "Status" },
             ]}
             rows={rows}
+            fetchRows={fetchAllRows}
           />
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
-          {isLoading ? (
+          {error ? (
+            <div className="p-8 text-center text-sm text-rose-600">
+              {error}
+              <button onClick={refresh} className="ml-2 underline font-semibold">Retry</button>
+            </div>
+          ) : isLoading ? (
             <div className="p-8 text-center text-sm text-slate-500">Loading vouchers...</div>
           ) : (
             <div className="overflow-x-auto sticky-hscroll">
@@ -225,26 +249,7 @@ export default function VouchersPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {rows.map((v: {
-                    id: number;
-                    voucherNo: string;
-                    voucherType: string;
-                    voucherDate: string;
-                    narration: string;
-                    totalDebit: string;
-                    totalCredit: string;
-                    status: string;
-                    lines: Array<{
-                      accountCode: string;
-                      accountName: string;
-                      debit: string;
-                      credit: string;
-                      narration: string;
-                      partnerName?: string;
-                      costCenterName?: string;
-                      analytical?: Array<{ costCenterName: string; percentage: string }>;
-                    }>;
-                  }) => (
+                  {rows.map((v) => (
                     <tr key={v.id} className="hover:bg-emerald-50/30">
                       <td className="px-4 py-3 font-bold text-emerald-900 font-mono">{v.voucherNo}</td>
                       <td className="px-4 py-3 font-semibold">{v.voucherType}</td>
@@ -344,6 +349,19 @@ export default function VouchersPage() {
                 </tbody>
               </table>
             </div>
+          )}
+
+          {total > 0 && (
+            <Pagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              isLoading={isFetching}
+              itemLabel="vouchers"
+            />
           )}
         </div>
       </div>
@@ -483,20 +501,18 @@ export default function VouchersPage() {
                       </div>
                       <div className="sm:col-span-3">
                         <label className="block text-[11px] font-semibold mb-1">Cost Center</label>
-                        <select
+                        <LookupSelect
+                          entity="costCenters"
                           value={line.costCenterId}
-                          onChange={(e) => {
+                          onChange={(value) => {
                             const next = [...lines];
-                            next[idx].costCenterId = e.target.value;
+                            next[idx].costCenterId = value;
                             setLines(next);
                           }}
-                          className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white"
-                        >
-                          <option value="">None / Split Below</option>
-                          {(locData?.costCenters || []).map((cc) => (
-                            <option key={cc.id} value={String(cc.id)}>{cc.name}</option>
-                          ))}
-                        </select>
+                          placeholder="None / Split Below"
+                          emptyLabel="None / Split Below"
+                          className="[&>button]:text-xs [&>button]:py-1.5"
+                        />
                       </div>
                       <div className="sm:col-span-1 text-right">
                         {lines.length > 2 && (
@@ -533,33 +549,22 @@ export default function VouchersPage() {
                       </div>
                       {line.partnerType && (
                         <div className="sm:col-span-4">
-                          <select
+                          <LookupSelect
+                            entity={`${line.partnerType}s`}
                             value={line.partnerId}
-                            onChange={(e) => {
+                            onChange={(value) => {
                               const next = [...lines];
-                              next[idx].partnerId = e.target.value;
-                              const list =
-                                line.partnerType === "donor"
-                                  ? donorsData?.rows || []
-                                  : line.partnerType === "donee"
-                                  ? doneesData?.rows || []
-                                  : vendorsData?.rows || [];
-                              const found = list.find((p) => String(p.id) === e.target.value);
-                              next[idx].partnerName = found?.name || "";
+                              next[idx].partnerId = value;
                               setLines(next);
                             }}
-                            className="w-full rounded border border-slate-200 px-2 py-1 text-[11px] bg-white"
-                          >
-                            <option value="">Select {line.partnerType}...</option>
-                            {(line.partnerType === "donor"
-                              ? donorsData?.rows || []
-                              : line.partnerType === "donee"
-                              ? doneesData?.rows || []
-                              : vendorsData?.rows || []
-                            ).map((p) => (
-                              <option key={p.id} value={String(p.id)}>{p.name}</option>
-                            ))}
-                          </select>
+                            onSelect={(option) => {
+                              const next = [...lines];
+                              next[idx].partnerName = option?.label || "";
+                              setLines(next);
+                            }}
+                            placeholder={`Search ${line.partnerType}...`}
+                            emptyLabel={`No ${line.partnerType} subledger`}
+                          />
                         </div>
                       )}
                       <div className="sm:col-span-5 flex items-center gap-2">
@@ -569,7 +574,7 @@ export default function VouchersPage() {
                             const next = [...lines];
                             next[idx].analytical = [
                               ...next[idx].analytical,
-                              { costCenterId: String(locData?.costCenters?.[0]?.id || ""), percentage: "50" },
+                              { costCenterId: "", percentage: "50" },
                             ];
                             setLines(next);
                           }}
@@ -584,19 +589,19 @@ export default function VouchersPage() {
                       <div className="pl-4 border-l-2 border-amber-300 space-y-1">
                         {line.analytical.map((a, aIdx) => (
                           <div key={aIdx} className="flex gap-2 items-center">
-                            <select
+                            <LookupSelect
+                              entity="costCenters"
                               value={a.costCenterId}
-                              onChange={(e) => {
+                              onChange={(value) => {
                                 const next = [...lines];
-                                next[idx].analytical[aIdx].costCenterId = e.target.value;
+                                next[idx].analytical[aIdx].costCenterId = value;
                                 setLines(next);
                               }}
-                              className="rounded border px-2 py-1 text-[11px] bg-white"
-                            >
-                              {(locData?.costCenters || []).map((cc) => (
-                                <option key={cc.id} value={String(cc.id)}>{cc.name}</option>
-                              ))}
-                            </select>
+                              placeholder="Cost center..."
+                              emptyLabel="No cost center"
+                              allowClear={false}
+                              className="flex-1"
+                            />
                             <input
                               type="number"
                               value={a.percentage}

@@ -4,37 +4,92 @@ import { employeeLoans, employees } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { createVoucher, findAccountByCode } from "@/lib/posting";
 import { logAudit } from "@/lib/audit";
-import { desc, eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
+import {
+  buildListResult,
+  combine,
+  containsSearch,
+  exactFilter,
+  orderByColumn,
+  pageWindow,
+  parseListParams,
+} from "@/lib/list-query";
+import { toUserMessage } from "@/lib/api-errors";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const auth = await requireAccess("loans", "view");
   if ("error" in auth) return auth.error;
 
-  const rows = await db
-    .select({
-      id: employeeLoans.id,
-      employeeId: employeeLoans.employeeId,
-      employeeName: employees.fullName,
-      employeeCode: employees.code,
-      employeeSalary: employees.salary,
-      amount: employeeLoans.amount,
-      installments: employeeLoans.installments,
-      startDate: employeeLoans.startDate,
-      monthlyDeduction: employeeLoans.monthlyDeduction,
-      paidAmount: employeeLoans.paidAmount,
-      remainingAmount: employeeLoans.remainingAmount,
-      status: employeeLoans.status,
-      approvedBy: employeeLoans.approvedBy,
-      approvedAt: employeeLoans.approvedAt,
-      voucherId: employeeLoans.voucherId,
-      voucherNo: employeeLoans.voucherNo,
-    })
-    .from(employeeLoans)
-    .innerJoin(employees, eq(employeeLoans.employeeId, employees.id))
-    .orderBy(desc(employeeLoans.id));
+  try {
+    const url = new URL(req.url);
+    const params = parseListParams(url, {
+      defaultPageSize: 25,
+      allowedSorts: ["employeeName", "status", "amount", "startDate", "remainingAmount"],
+      defaultSort: "id",
+      defaultDir: "desc",
+      allowedFilters: ["status"],
+    });
 
-  return NextResponse.json({ rows });
+    const where = combine([
+      containsSearch(params.q, [employees.fullName, employees.code, employeeLoans.status, employeeLoans.startDate]),
+      params.filters.status ? exactFilter(employeeLoans.status, params.filters.status) : undefined,
+    ]);
+
+    const sortColumn =
+      params.sortKey === "employeeName" ? employees.fullName :
+      params.sortKey === "status" ? employeeLoans.status :
+      params.sortKey === "amount" ? employeeLoans.amount :
+      params.sortKey === "startDate" ? employeeLoans.startDate :
+      params.sortKey === "remainingAmount" ? employeeLoans.remainingAmount :
+      employeeLoans.id;
+
+    const { limit, offset } = pageWindow(params);
+
+    const [rows, totalRows] = await Promise.all([
+      db
+        .select({
+          id: employeeLoans.id,
+          employeeId: employeeLoans.employeeId,
+          employeeName: employees.fullName,
+          employeeCode: employees.code,
+          employeeSalary: employees.salary,
+          amount: employeeLoans.amount,
+          installments: employeeLoans.installments,
+          startDate: employeeLoans.startDate,
+          monthlyDeduction: employeeLoans.monthlyDeduction,
+          paidAmount: employeeLoans.paidAmount,
+          remainingAmount: employeeLoans.remainingAmount,
+          status: employeeLoans.status,
+          approvedBy: employeeLoans.approvedBy,
+          approvedAt: employeeLoans.approvedAt,
+          voucherId: employeeLoans.voucherId,
+          voucherNo: employeeLoans.voucherNo,
+        })
+        .from(employeeLoans)
+        .innerJoin(employees, eq(employeeLoans.employeeId, employees.id))
+        .where(where)
+        .orderBy(orderByColumn(sortColumn, params.sortDir))
+        .limit(limit)
+        .offset(offset),
+      db
+        .select({ value: count() })
+        .from(employeeLoans)
+        .innerJoin(employees, eq(employeeLoans.employeeId, employees.id))
+        .where(where),
+    ]);
+
+    return NextResponse.json(
+      buildListResult(rows, Number(totalRows[0]?.value ?? 0), params)
+    );
+  } catch (err) {
+    console.error("GET loans error:", err);
+    return NextResponse.json(
+      { error: toUserMessage(err, "Failed to fetch records.") },
+      { status: 500 }
+    );
+  }
 }
+
 
 export async function POST(req: NextRequest) {
   const auth = await requireAccess("loans", "create");

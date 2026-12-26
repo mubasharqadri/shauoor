@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { ensureSeeded } from "@/db/seed";
 import { campaigns, mediaAssets } from "@/db/schema";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 
 export async function GET(req: NextRequest) {
   await ensureSeeded();
@@ -19,9 +19,15 @@ export async function GET(req: NextRequest) {
     const media = await db
       .select()
       .from(mediaAssets)
-      .where(eq(mediaAssets.linkId, camp.id));
+      .where(eq(mediaAssets.linkId, camp.id))
+      .limit(50);
     return NextResponse.json({ campaign: camp, media });
   }
-  const rows = await db.select().from(campaigns).orderBy(campaigns.id);
+  // Bounded public listing: newest first, never the whole table.
+  const rows = await db
+    .select()
+    .from(campaigns)
+    .orderBy(desc(campaigns.featured), desc(campaigns.id))
+    .limit(100);
   return NextResponse.json({ campaigns: rows });
 }

@@ -50,7 +50,8 @@ export async function GET() {
     .innerJoin(missions, eq(missionAssignments.missionId, missions.id))
     .leftJoin(cities, eq(missions.cityId, cities.id))
     .where(eq(missionAssignments.volunteerId, vol.id))
-    .orderBy(desc(missions.id));
+    .orderBy(desc(missions.id))
+    .limit(100);
 
   const results = await db
     .select({
@@ -67,7 +68,8 @@ export async function GET() {
     .from(missionResults)
     .leftJoin(missions, eq(missionResults.missionId, missions.id))
     .where(eq(missionResults.volunteerId, vol.id))
-    .orderBy(desc(missionResults.submittedAt));
+    .orderBy(desc(missionResults.submittedAt))
+    .limit(100);
 
   return NextResponse.json({
     volunteer: {

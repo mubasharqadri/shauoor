@@ -11,7 +11,7 @@ import {
   mediaAssets,
   donorImpactLinks,
 } from "@/db/schema";
-import { eq, desc, inArray } from "drizzle-orm";
+import { and, eq, desc, inArray, ne, sql } from "drizzle-orm";
 
 export async function GET() {
   await ensureSeeded();
@@ -30,17 +30,31 @@ export async function GET() {
     return NextResponse.json({ error: "Donor not found" }, { status: 404 });
   }
 
-  const receipts = await db
-    .select()
-    .from(donationReceipts)
-    .where(eq(donationReceipts.donorId, donor.id))
-    .orderBy(desc(donationReceipts.receiptDate));
+  // Lifetime totals are aggregated in PostgreSQL; only the latest receipts are
+  // transferred, so a donor with thousands of receipts still loads instantly.
+  const [receiptTotals, receipts] = await Promise.all([
+    db
+      .select({
+        total: sql<string>`coalesce(sum(${donationReceipts.totalAmount}), 0)`,
+        count: sql<string>`count(*)`,
+      })
+      .from(donationReceipts)
+      .where(
+        and(
+          eq(donationReceipts.donorId, donor.id),
+          ne(donationReceipts.status, "cancelled")
+        )
+      ),
+    db
+      .select()
+      .from(donationReceipts)
+      .where(eq(donationReceipts.donorId, donor.id))
+      .orderBy(desc(donationReceipts.receiptDate), desc(donationReceipts.id))
+      .limit(100),
+  ]);
 
   const activeReceipts = receipts.filter((r) => r.status !== "cancelled");
-  const totalGiven = activeReceipts.reduce(
-    (s, r) => s + Number(r.totalAmount || 0),
-    0
-  );
+  const totalGiven = Number(receiptTotals[0]?.total ?? 0);
 
   const dists = await db
     .select({
@@ -58,7 +72,9 @@ export async function GET() {
     .from(donationDistributions)
     .leftJoin(donees, eq(donationDistributions.doneeId, donees.id))
     .leftJoin(costCenters, eq(donationDistributions.costCenterId, costCenters.id))
-    .where(eq(donationDistributions.donorId, donor.id));
+    .where(eq(donationDistributions.donorId, donor.id))
+    .orderBy(desc(donationDistributions.monthKey), desc(donationDistributions.id))
+    .limit(500);
 
   const doneeIds = Array.from(
     new Set(dists.map((d) => d.doneeId).filter((id): id is number => Boolean(id)))
@@ -104,7 +120,7 @@ export async function GET() {
     },
     stats: {
       totalGiven,
-      receiptCount: activeReceipts.length,
+      receiptCount: Number(receiptTotals[0]?.count ?? activeReceipts.length),
       livesTouched: supportedDonees.reduce(
         (s, d) => s + Number(d.familyMembers || 1),
         0

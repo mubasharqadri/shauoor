@@ -11,51 +11,74 @@ import {
   donationReceipts,
   disbursementBatches,
 } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
+import { desc, eq, ne, sql } from "drizzle-orm";
 
+function num(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 export async function GET() {
   await ensureSeeded();
 
-  const [company] = await db.select().from(companies).limit(1);
-  const allCampaigns = await db.select().from(campaigns).orderBy(campaigns.id);
-  const recentPosts = await db
-    .select()
-    .from(posts)
-    .where(eq(posts.published, true))
-    .orderBy(desc(posts.id))
-    .limit(3);
-  const publicMissions = await db
-    .select()
-    .from(missions)
-    .where(eq(missions.shareOnWebsite, true))
-    .orderBy(desc(missions.id))
-    .limit(3);
+  const [
+    companyRows,
+    recentCampaigns,
+    recentPosts,
+    publicMissions,
+    donorCount,
+    doneeCount,
+    collectedRow,
+    disbursedRow,
+    livesRow,
+    activeCampaignRow,
+  ] = await Promise.all([
+    db.select().from(companies).orderBy(companies.id).limit(1),
+    db
+      .select()
+      .from(campaigns)
+      .orderBy(desc(campaigns.featured), desc(campaigns.id))
+      .limit(24),
+    db
+      .select()
+      .from(posts)
+      .where(eq(posts.published, true))
+      .orderBy(desc(posts.id))
+      .limit(3),
+    db
+      .select()
+      .from(missions)
+      .where(eq(missions.shareOnWebsite, true))
+      .orderBy(desc(missions.id))
+      .limit(3),
+    db.select({ value: sql<string>`count(*)` }).from(donors),
+    db.select({ value: sql<string>`count(*)` }).from(donees),
+    db
+      .select({ value: sql<string>`coalesce(sum(${donationReceipts.totalAmount}), 0)` })
+      .from(donationReceipts)
+      .where(ne(donationReceipts.status, "cancelled")),
+    db
+      .select({ value: sql<string>`coalesce(sum(${disbursementBatches.totalAmount}), 0)` })
+      .from(disbursementBatches)
+      .where(eq(disbursementBatches.status, "paid")),
+    db.select({ value: sql<string>`coalesce(sum(${donees.familyMembers}), 0)` }).from(donees),
+    db
+      .select({ value: sql<string>`count(*)` })
+      .from(campaigns)
+      .where(eq(campaigns.status, "Active")),
+  ]);
 
-  const allDonors = await db.select().from(donors);
-  const allDonees = await db.select().from(donees);
-  const allReceipts = await db.select().from(donationReceipts);
-  const allDisb = await db.select().from(disbursementBatches);
-
-  const totalCollected = allReceipts
-    .filter((r) => r.status !== "cancelled")
-    .reduce((s, r) => s + Number(r.totalAmount || 0), 0);
-  const totalDisbursed = allDisb
-    .filter((b) => b.status === "paid")
-    .reduce((s, b) => s + Number(b.totalAmount || 0), 0);
-  const livesImpacted = allDonees.reduce(
-    (s, d) => s + Number(d.familyMembers || 1),
-    0
-  );
+  const company = companyRows[0] ?? null;
+  const allCampaigns = recentCampaigns;
 
   return NextResponse.json({
     company: company || null,
     stats: {
-      totalCollected,
-      totalDisbursed,
-      donorsCount: allDonors.length,
-      doneesCount: allDonees.length,
-      livesImpacted,
-      activeCampaigns: allCampaigns.filter((c) => c.status === "Active").length,
+      totalCollected: num(collectedRow[0]?.value),
+      totalDisbursed: num(disbursedRow[0]?.value),
+      donorsCount: num(donorCount[0]?.value),
+      doneesCount: num(doneeCount[0]?.value),
+      livesImpacted: num(livesRow[0]?.value),
+      activeCampaigns: num(activeCampaignRow[0]?.value),
     },
     campaigns: allCampaigns,
     posts: recentPosts,

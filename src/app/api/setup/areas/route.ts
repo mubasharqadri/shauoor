@@ -3,16 +3,69 @@ import { db } from "@/db";
 import { areas } from "@/db/schema";
 import { getSessionUser, requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
-import { desc, eq } from "drizzle-orm";
+import { count, eq } from "drizzle-orm";
+import {
+  buildListResult,
+  combine,
+  containsSearch,
+  orderByColumn,
+  pageWindow,
+  parseListParams,
+  exactFilter,
+} from "@/lib/list-query";
+import { toUserMessage } from "@/lib/api-errors";
 
+/** Paginated area list, optionally narrowed to one city (`?cityId=`). */
 export async function GET(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const cityId = new URL(req.url).searchParams.get("cityId");
-  const rows = cityId
-    ? await db.select().from(areas).where(eq(areas.cityId, Number(cityId)))
-    : await db.select().from(areas).orderBy(desc(areas.id));
-  return NextResponse.json({ rows });
+
+  try {
+    const url = new URL(req.url);
+    const params = parseListParams(url, {
+      defaultPageSize: 50,
+      allowedSorts: ["id", "name", "cityId"],
+      defaultSort: "name",
+      defaultDir: "asc",
+    });
+    const cityId = Number(url.searchParams.get("cityId"));
+
+    const where = combine([
+      containsSearch(params.q, [areas.name]),
+      Number.isFinite(cityId) && cityId > 0
+        ? exactFilter(areas.cityId, String(cityId))
+        : undefined,
+    ]);
+
+    const sortColumn =
+      params.sortKey === "name"
+        ? areas.name
+        : params.sortKey === "cityId"
+          ? areas.cityId
+          : areas.id;
+    const { limit, offset } = pageWindow(params);
+
+    const [rows, totals] = await Promise.all([
+      db
+        .select()
+        .from(areas)
+        .where(where)
+        .orderBy(orderByColumn(sortColumn, params.sortDir))
+        .limit(limit)
+        .offset(offset),
+      db.select({ value: count() }).from(areas).where(where),
+    ]);
+
+    return NextResponse.json(
+      buildListResult(rows, Number(totals[0]?.value ?? 0), params)
+    );
+  } catch (err) {
+    console.error("GET areas error:", err);
+    return NextResponse.json(
+      { error: toUserMessage(err, "Failed to fetch areas.") },
+      { status: 500 }
+    );
+  }
 }
 
 // Allow inline area creation by users who have donors/donees/setup create rights

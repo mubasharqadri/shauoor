@@ -2,7 +2,20 @@ import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { requireAccess } from "./access";
 import { logAudit, diffRows } from "./audit";
-import { desc, eq, getTableColumns } from "drizzle-orm";
+import { count, eq, getTableColumns } from "drizzle-orm";
+import type { SQL } from "drizzle-orm";
+import {
+  buildListResult,
+  columnsOf,
+  combine,
+  containsSearch,
+  exactFilter,
+  orderByColumn,
+  pageWindow,
+  parseListParams,
+  DEFAULT_PAGE_SIZE,
+} from "./list-query";
+import { toUserMessage } from "./api-errors";
 
 export interface CrudConfig {
   // Drizzle PgTable dynamic reference
@@ -12,6 +25,9 @@ export interface CrudConfig {
   label: string;
   searchFields?: string[];
   defaultOrder?: "asc" | "desc";
+  defaultPageSize?: number;
+  /** Columns that may never be searched (e.g. password hashes). */
+  unsearchableFields?: string[];
   sanitizeRow?: (row: Record<string, unknown>) => Record<string, unknown>;
   beforeCreate?: (
     body: Record<string, unknown>
@@ -22,11 +38,23 @@ export interface CrudConfig {
   ) => Promise<Record<string, unknown>>;
 }
 
+/** Maximum number of rows accepted by one bulk import request. */
+const MAX_IMPORT_ROWS = 5_000;
+/** Rows per INSERT statement during a bulk import. */
+const IMPORT_BATCH_SIZE = 250;
+
 interface DrizzleColumnMeta {
   dataType: string;
   columnType: string;
   notNull: boolean;
   hasDefault: boolean;
+}
+
+/** Parses a route `[id]` segment, returning null for anything invalid. */
+function parseId(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
 }
 
 /**
@@ -134,89 +162,133 @@ export function normalizePayloadForTable(
   return out;
 }
 
+/** Chunks an array so bulk inserts stay inside PostgreSQL parameter limits. */
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
 export function createCrudHandlers(config: CrudConfig) {
   async function GET(req: NextRequest) {
     const auth = await requireAccess(config.module, "view");
     if ("error" in auth) return auth.error;
 
     try {
-      const url = new URL(req.url);
-      const q = (url.searchParams.get("q") || "").trim().toLowerCase();
-      const all = await db
-        .select()
-        .from(config.table)
-        .orderBy(
-          config.defaultOrder === "asc"
-            ? config.table.id
-            : desc(config.table.id)
-        );
-
-      let rows = all as Record<string, unknown>[];
-
-      // Column filters (?filter_status=Active, etc.) validated against actual schema columns
-      const validCols = new Set(
-        Object.keys(getTableColumns(config.table) as Record<string, unknown>)
-      );
-      url.searchParams.forEach((val, key) => {
-        if (key.startsWith("filter_") && val) {
-          const field = key.slice(7);
-          if (validCols.has(field)) {
-            rows = rows.filter(
-              (r) => String(r[field] ?? "").toLowerCase() === val.toLowerCase()
-            );
-          }
-        }
+      const columns = columnsOf(config.table);
+      const params = parseListParams(new URL(req.url), {
+        defaultPageSize: config.defaultPageSize ?? DEFAULT_PAGE_SIZE,
+        allowedSorts: Object.keys(columns),
+        defaultSort: "id",
+        defaultDir: config.defaultOrder ?? "desc",
+        allowedFilters: Object.keys(columns),
       });
 
-      if (q) {
-        const fields = config.searchFields || [];
-        rows = rows.filter((r) => {
-          if (fields.length > 0) {
-            return fields.some((f) =>
-              String(r[f] ?? "").toLowerCase().includes(q)
-            );
-          }
-          return Object.values(r).some((v) =>
-            String(v ?? "").toLowerCase().includes(q)
-          );
-        });
+      // Search only the configured fields, or every text column as a fallback.
+      const searchKeys = (
+        config.searchFields?.length
+          ? config.searchFields
+          : Object.entries(columns)
+              .filter(([, column]) => column.dataType === "string")
+              .map(([key]) => key)
+      ).filter((key) => columns[key] && !config.unsearchableFields?.includes(key));
+
+      const conditions: Array<SQL | undefined> = [
+        containsSearch(params.q, searchKeys.map((key) => columns[key])),
+      ];
+
+      for (const [key, value] of Object.entries(params.filters)) {
+        conditions.push(exactFilter(columns[key], value));
       }
 
-      if (config.sanitizeRow) {
-        rows = rows.map(config.sanitizeRow);
-      }
+      const where = combine(conditions);
+      const sortColumn = params.sortKey ? columns[params.sortKey] : columns.id;
+      const orderBy = sortColumn
+        ? [orderByColumn(sortColumn, params.sortDir), orderByColumn(columns.id, "desc")]
+        : [orderByColumn(columns.id, "desc")];
+      const { limit, offset } = pageWindow(params);
 
-      return NextResponse.json({ rows, total: rows.length });
+      const [rawRows, totalRows] = await Promise.all([
+        db
+          .select()
+          .from(config.table)
+          .where(where)
+          .orderBy(...orderBy)
+          .limit(limit)
+          .offset(offset),
+        db.select({ value: count() }).from(config.table).where(where),
+      ]);
+
+      const total = Number(totalRows[0]?.value ?? 0);
+      const rows = config.sanitizeRow
+        ? (rawRows as Record<string, unknown>[]).map(config.sanitizeRow)
+        : (rawRows as Record<string, unknown>[]);
+
+      return NextResponse.json(buildListResult(rows, total, params));
     } catch (err) {
       console.error(`GET ${config.module} error:`, err);
       return NextResponse.json(
-        { error: `Failed to fetch ${config.label}` },
+        { error: toUserMessage(err, `Failed to fetch ${config.label} records.`) },
         { status: 500 }
       );
     }
   }
 
   async function POST(req: NextRequest) {
-    const body = await req.json();
+    let body: Record<string, unknown>;
+    try {
+      body = (await req.json()) as Record<string, unknown>;
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+    }
 
     // Bulk import support
     if (Array.isArray(body.importRows)) {
       const auth = await requireAccess(config.module, "import");
       if ("error" in auth) return auth.error;
 
+      const importRows = body.importRows as Record<string, unknown>[];
+      if (importRows.length === 0) {
+        return NextResponse.json(
+          { error: "No rows found in the uploaded file." },
+          { status: 400 }
+        );
+      }
+      if (importRows.length > MAX_IMPORT_ROWS) {
+        return NextResponse.json(
+          {
+            error: `Too many rows in one import (${importRows.length}). Please split the file into chunks of ${MAX_IMPORT_ROWS} rows or fewer.`,
+          },
+          { status: 400 }
+        );
+      }
+
       try {
-        const inserted: Record<string, unknown>[] = [];
-        for (const rawItem of body.importRows) {
-          const prepared = config.beforeCreate
+        const prepared: Record<string, unknown>[] = [];
+        for (const rawItem of importRows) {
+          const withHooks = config.beforeCreate
             ? await config.beforeCreate(rawItem)
             : rawItem;
-          const item = normalizePayloadForTable(config.table, prepared, "create");
-          const res = (await db
-            .insert(config.table)
-            .values(item)
-            .returning()) as unknown as Record<string, unknown>[];
-          if (res[0]) inserted.push(res[0]);
+          prepared.push(
+            normalizePayloadForTable(config.table, withHooks, "create")
+          );
         }
+
+        // Batched inserts inside one transaction: all rows or none.
+        const inserted = await db.transaction(async (tx) => {
+          const out: Record<string, unknown>[] = [];
+          for (const batch of chunk(prepared, IMPORT_BATCH_SIZE)) {
+            const res = (await tx
+              .insert(config.table)
+              .values(batch)
+              .returning()) as unknown as Record<string, unknown>[];
+            out.push(...res);
+          }
+          return out;
+        });
+
         await logAudit({
           userId: auth.user.userId,
           userName: auth.user.fullName,
@@ -225,10 +297,16 @@ export function createCrudHandlers(config: CrudConfig) {
           recordId: `bulk:${inserted.length}`,
           summary: `Imported ${inserted.length} ${config.label} record(s)`,
         });
-        return NextResponse.json({ rows: inserted, count: inserted.length }, { status: 201 });
+
+        return NextResponse.json(
+          { rows: inserted, count: inserted.length },
+          { status: 201 }
+        );
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Import failed";
-        return NextResponse.json({ error: msg }, { status: 400 });
+        return NextResponse.json(
+          { error: toUserMessage(err, "Import failed. Please check the file contents.") },
+          { status: 400 }
+        );
       }
     }
 
@@ -257,8 +335,10 @@ export function createCrudHandlers(config: CrudConfig) {
         { status: 201 }
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : `Failed to create ${config.label}`;
-      return NextResponse.json({ error: msg }, { status: 400 });
+      return NextResponse.json(
+        { error: toUserMessage(err, `Failed to create ${config.label}.`) },
+        { status: 400 }
+      );
     }
   }
 
@@ -274,7 +354,11 @@ export function createCrudItemHandlers(config: CrudConfig) {
     if ("error" in auth) return auth.error;
 
     const { id } = await context.params;
-    const numId = Number(id);
+    const numId = parseId(id);
+    if (numId === null) {
+      return NextResponse.json({ error: "Invalid record id." }, { status: 400 });
+    }
+
     const [row] = await db
       .select()
       .from(config.table)
@@ -298,7 +382,11 @@ export function createCrudItemHandlers(config: CrudConfig) {
     if ("error" in auth) return auth.error;
 
     const { id } = await context.params;
-    const numId = Number(id);
+    const numId = parseId(id);
+    if (numId === null) {
+      return NextResponse.json({ error: "Invalid record id." }, { status: 400 });
+    }
+
     const [existing] = await db
       .select()
       .from(config.table)
@@ -310,7 +398,7 @@ export function createCrudItemHandlers(config: CrudConfig) {
     }
 
     try {
-      const body = await req.json();
+      const body = (await req.json()) as Record<string, unknown>;
       const prepared = config.beforeUpdate
         ? await config.beforeUpdate(numId, body)
         : body;
@@ -339,8 +427,10 @@ export function createCrudItemHandlers(config: CrudConfig) {
         row: config.sanitizeRow ? config.sanitizeRow(newObj) : newObj,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Update failed";
-      return NextResponse.json({ error: msg }, { status: 400 });
+      return NextResponse.json(
+        { error: toUserMessage(err, "Update failed.") },
+        { status: 400 }
+      );
     }
   }
 
@@ -352,7 +442,11 @@ export function createCrudItemHandlers(config: CrudConfig) {
     if ("error" in auth) return auth.error;
 
     const { id } = await context.params;
-    const numId = Number(id);
+    const numId = parseId(id);
+    if (numId === null) {
+      return NextResponse.json({ error: "Invalid record id." }, { status: 400 });
+    }
+
     const [existing] = await db
       .select()
       .from(config.table)
@@ -376,11 +470,15 @@ export function createCrudItemHandlers(config: CrudConfig) {
       });
       return NextResponse.json({ ok: true });
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Cannot delete record because it is referenced by other transactions.";
-      return NextResponse.json({ error: msg }, { status: 400 });
+      return NextResponse.json(
+        {
+          error: toUserMessage(
+            err,
+            "Cannot delete this record because it is referenced by other transactions."
+          ),
+        },
+        { status: 400 }
+      );
     }
   }
 
