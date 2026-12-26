@@ -6,6 +6,7 @@ import ErpShell from "@/components/ErpShell";
 import { useToast } from "@/components/Providers";
 import { MEDIA_LINK_TYPES } from "@/lib/options";
 import { Plus, Trash2, Upload, X } from "lucide-react";
+import AppImage from "@/components/AppImage";
 
 export default function MediaLibraryPage() {
   const { toast } = useToast();
@@ -91,7 +92,7 @@ export default function MediaLibraryPage() {
                 {m.mediaType === "video" ? (
                   <video src={m.url} controls className="h-44 w-full object-cover bg-black" />
                 ) : (
-                  <img src={m.url} alt={m.title} className="h-44 w-full object-cover" />
+                  <AppImage src={m.url} alt={m.title} className="h-44 w-full object-cover" />
                 )}
                 <div className="p-3.5 space-y-1 text-xs">
                   <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 font-bold text-[10px]">

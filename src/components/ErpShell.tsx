@@ -76,7 +76,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     group: "CRM",
     items: [
-      { label: "Campaigns", href: "/crm/campaings", module: "campaigns", icon: Megaphone },
+      { label: "Campaigns", href: "/crm/campaigns", module: "campaigns", icon: Megaphone },
       { label: "Leads", href: "/crm/leads", module: "leads", icon: UserPlus },
       { label: "CRM Reports", href: "/crm/reports", module: "crm_reports", icon: BarChart3 },
     ],

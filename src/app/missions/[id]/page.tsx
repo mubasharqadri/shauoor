@@ -8,6 +8,7 @@ import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import { useToast } from "@/components/Providers";
 import { ArrowLeft, MapPin, Users, CheckCircle2 } from "lucide-react";
+import AppImage from "@/components/AppImage";
 
 export default function PublicMissionDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -149,7 +150,7 @@ export default function PublicMissionDetailPage() {
                       {Array.isArray(r.mediaUrls) && r.mediaUrls.length > 0 && (
                         <div className="flex gap-2 pt-1">
                           {r.mediaUrls.map((u, idx) => (
-                            <img key={idx} src={u} alt="Mission media" className="h-24 w-32 object-cover rounded-lg border" />
+                            <AppImage key={idx} src={u} alt="Mission media" className="h-24 w-32 object-cover rounded-lg border" />
                           ))}
                         </div>
                       )}

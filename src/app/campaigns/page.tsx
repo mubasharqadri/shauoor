@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import { formatPKR } from "@/lib/exports";
+import AppImage from "@/components/AppImage";
 
 export default function CampaignsPage() {
   const { data, isLoading } = useQuery<{
@@ -57,7 +58,7 @@ export default function CampaignsPage() {
                   href={`/campaigns/${c.slug}`}
                   className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md hover:border-emerald-300 transition flex flex-col"
                 >
-                  <img
+                  <AppImage
                     src={c.coverImage || "/images/hero-welfare.png"}
                     alt={c.name}
                     className="h-48 w-full object-cover"

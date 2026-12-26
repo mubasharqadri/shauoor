@@ -4,8 +4,21 @@ import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
 import ExportButtons from "@/components/ExportButtons";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import ImportModal from "@/components/ImportModal";
 import { useToast } from "@/components/Providers";
+import { useListQuery } from "@/hooks/use-list-query";
+
+interface RemoteRequestRow {
+  id: number;
+  employeeName: string;
+  fromDate: string;
+  toDate: string;
+  location: string;
+  reason: string;
+  status: string;
+}
 import { Plus, Upload, Check, Trash2, Laptop, X } from "lucide-react";
 
 export default function AttendancePage() {
@@ -35,19 +48,32 @@ export default function AttendancePage() {
     reason: "",
   });
 
-  const { data: attData, isLoading } = useQuery({
-    queryKey: ["attendance"],
-    queryFn: async () => (await fetch("/api/hrm/attendance")).json(),
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    searchInput,
+    setSearch,
+    setPage,
+    setPageSize,
+    fetchAllRows,
+    refresh,
+  } = useListQuery<Record<string, unknown>>({
+    url: "/api/hrm/attendance",
+    pageSize: 50,
   });
 
-  const { data: remoteData } = useQuery({
+  const { data: remoteData } = useQuery<{
+    rows: RemoteRequestRow[];
+    total?: number;
+  }>({
     queryKey: ["attendance-remote"],
     queryFn: async () => (await fetch("/api/hrm/attendance/remote")).json(),
-  });
-
-  const { data: empData } = useQuery<{ rows: Array<{ id: number; fullName: string; code: string; timeIn: string }> }>({
-    queryKey: ["employees-mini"],
-    queryFn: async () => (await fetch("/api/hrm/employees")).json(),
   });
 
   const saveAtt = useMutation({
@@ -62,7 +88,7 @@ export default function AttendancePage() {
       return json;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["attendance"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast("Attendance marked");
       setModalOpen(false);
     },
@@ -79,6 +105,7 @@ export default function AttendancePage() {
       if (!res.ok) throw new Error("Failed");
     },
     onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["list"] });
       qc.invalidateQueries({ queryKey: ["attendance-remote"] });
       toast("Remote work request submitted");
       setRemoteModal(false);
@@ -95,8 +122,9 @@ export default function AttendancePage() {
       return res.json();
     },
     onSuccess: (json) => {
+      qc.invalidateQueries({ queryKey: ["list"] });
       qc.invalidateQueries({ queryKey: ["attendance-remote"] });
-      qc.invalidateQueries({ queryKey: ["attendance"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast(
         json.daysMarked !== undefined
           ? `Remote approved & ${json.daysMarked} weekday(s) auto-marked!`
@@ -105,7 +133,6 @@ export default function AttendancePage() {
     },
   });
 
-  const rows = attData?.rows || [];
   const remotes = remoteData?.rows || [];
 
   return (
@@ -152,7 +179,7 @@ export default function AttendancePage() {
                 tab === "remote" ? "bg-emerald-800 text-white" : "text-slate-600"
               }`}
             >
-              Remote Work Approvals ({remotes.length})
+              Remote Work Approvals ({remoteData?.total ?? remotes.length})
             </button>
           </div>
           <ExportButtons
@@ -169,12 +196,18 @@ export default function AttendancePage() {
               { key: "mode", label: "Mode" },
             ]}
             rows={rows}
+            fetchRows={fetchAllRows}
           />
         </div>
 
         {tab === "register" ? (
           <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-            {isLoading ? (
+            {error ? (
+              <div className="p-8 text-center text-sm text-rose-600">
+                {error}
+                <button onClick={refresh} className="ml-2 underline font-semibold">Retry</button>
+              </div>
+            ) : isLoading ? (
               <div className="p-8 text-center text-sm text-slate-500">Loading...</div>
             ) : (
               <div className="overflow-x-auto sticky-hscroll">
@@ -231,7 +264,7 @@ export default function AttendancePage() {
                           <button
                             onClick={async () => {
                               await fetch(`/api/hrm/attendance/${r.id}`, { method: "DELETE" });
-                              qc.invalidateQueries({ queryKey: ["attendance"] });
+                              qc.invalidateQueries({ queryKey: ["list"] });
                             }}
                             className="p-1.5 text-rose-600 hover:bg-rose-50 rounded"
                           >
@@ -243,6 +276,19 @@ export default function AttendancePage() {
                   </tbody>
                 </table>
               </div>
+            )}
+
+            {total > 0 && (
+              <Pagination
+                total={total}
+                page={page}
+                pageSize={pageSize}
+                totalPages={totalPages}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                isLoading={isFetching}
+                itemLabel="attendance logs"
+              />
             )}
           </div>
         ) : (
@@ -308,19 +354,14 @@ export default function AttendancePage() {
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Employee *</label>
-              <select
+              <LookupSelect
+                entity="employees"
                 required
                 value={form.employeeId}
-                onChange={(e) => setForm({ ...form, employeeId: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-              >
-                <option value="">Select Employee...</option>
-                {(empData?.rows || []).map((em) => (
-                  <option key={em.id} value={String(em.id)}>
-                    {em.fullName} ({em.code} · In: {em.timeIn})
-                  </option>
-                ))}
-              </select>
+                onChange={(value) => setForm({ ...form, employeeId: value })}
+                placeholder="Select Employee..."
+                emptyLabel="Clear employee"
+              />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -368,17 +409,14 @@ export default function AttendancePage() {
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Employee *</label>
-              <select
+              <LookupSelect
+                entity="employees"
                 required
                 value={rForm.employeeId}
-                onChange={(e) => setRForm({ ...rForm, employeeId: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-              >
-                <option value="">Select Employee...</option>
-                {(empData?.rows || []).map((em) => (
-                  <option key={em.id} value={String(em.id)}>{em.fullName}</option>
-                ))}
-              </select>
+                onChange={(value) => setRForm({ ...rForm, employeeId: value })}
+                placeholder="Select Employee..."
+                emptyLabel="Clear employee"
+              />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -423,7 +461,7 @@ export default function AttendancePage() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ importRows }),
           });
-          qc.invalidateQueries({ queryKey: ["attendance"] });
+          qc.invalidateQueries({ queryKey: ["list"] });
           toast("Bulk attendance imported");
         }}
       />

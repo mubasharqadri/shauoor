@@ -1,23 +1,44 @@
 "use client";
 
-import * as XLSX from "xlsx";
+import writeXlsxFile, {
+  type Cell,
+  type Row,
+} from "write-excel-file/universal-single-thread";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
+import { cellToText, toCsv } from "./csv";
+
+/* -------------------------------------------------------------------------- */
+/* Formatting helpers                                                         */
+/* -------------------------------------------------------------------------- */
+
+function toFiniteNumber(value: number | string | null | undefined): number {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : 0;
+}
 
 export function formatPKR(value: number | string | null | undefined): string {
-  const num = Number(value || 0);
-  return `PKR ${num.toLocaleString("en-PK", {
+  return `PKR ${toFiniteNumber(value).toLocaleString("en-PK", {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   })}`;
 }
 
 export function formatNum(value: number | string | null | undefined): string {
-  const num = Number(value || 0);
-  return num.toLocaleString("en-PK", {
+  return toFiniteNumber(value).toLocaleString("en-PK", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
+}
+
+/** Escapes user data before it is interpolated into print/HTML documents. */
+export function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 const ONES = [
@@ -69,92 +90,129 @@ function threeDigits(n: number): string {
   return (h ? ONES[h] + " Hundred" + (rem ? " " : "") : "") + twoDigits(rem);
 }
 
-// Pakistani/South Asian numbering: Crore, Lakh, Thousand, Hundred
+/**
+ * Converts an amount to words using the Pakistani/South Asian numbering system
+ * (Crore, Lakh, Thousand, Hundred) and includes paisa for fractional amounts.
+ */
 export function amountInWords(numInput: number | string): string {
-  const num = Math.floor(Math.abs(Number(numInput || 0)));
-  if (num === 0) return "Rupees Zero Only";
+  const value = Math.abs(toFiniteNumber(numInput));
+  const rupees = Math.floor(value);
+  const paisa = Math.round((value - rupees) * 100);
 
-  const crore = Math.floor(num / 10000000);
-  const lakh = Math.floor((num % 10000000) / 100000);
-  const thousand = Math.floor((num % 100000) / 1000);
-  const rest = num % 1000;
+  if (rupees === 0 && paisa === 0) return "Rupees Zero Only";
 
   const parts: string[] = [];
-  if (crore > 0) parts.push(`${threeDigits(crore)} Crore`);
-  if (lakh > 0) parts.push(`${twoDigits(lakh)} Lakh`);
-  if (thousand > 0) parts.push(`${twoDigits(thousand)} Thousand`);
-  if (rest > 0) parts.push(threeDigits(rest));
+  if (rupees > 0) {
+    const crore = Math.floor(rupees / 10000000);
+    const lakh = Math.floor((rupees % 10000000) / 100000);
+    const thousand = Math.floor((rupees % 100000) / 1000);
+    const rest = rupees % 1000;
 
-  return `PKR ${parts.join(" ")} Only`;
+    if (crore > 0) parts.push(`${threeDigits(crore)} Crore`);
+    if (lakh > 0) parts.push(`${twoDigits(lakh)} Lakh`);
+    if (thousand > 0) parts.push(`${twoDigits(thousand)} Thousand`);
+    if (rest > 0) parts.push(threeDigits(rest));
+  }
+
+  let words = `PKR ${parts.join(" ").replace(/\s+/g, " ").trim()}`;
+  if (paisa > 0) words += ` and Paisa ${twoDigits(paisa)}`;
+  return `${words} Only`;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Table exports                                                              */
+/* -------------------------------------------------------------------------- */
 
 export interface ExportColumn {
   key: string;
   label: string;
 }
 
-export function exportExcel(
+/**
+ * Downloads an Excel workbook. Uses the maintained `write-excel-file` package
+ * (the previously used `xlsx` build on npm is unmaintained and carries known
+ * security advisories).
+ */
+export async function exportExcel(
   filename: string,
   columns: ExportColumn[],
   rows: Record<string, unknown>[]
-) {
-  const data = rows.map((r) => {
-    const obj: Record<string, unknown> = {};
-    for (const c of columns) {
-      obj[c.label] = r[c.key] ?? "";
-    }
-    return obj;
-  });
+): Promise<void> {
+  const header: Row = columns.map(
+    (column) =>
+      ({
+        value: column.label,
+        fontWeight: "bold",
+        backgroundColor: "#DCFCE7",
+      }) satisfies Cell
+  );
 
-  const ws = XLSX.utils.json_to_sheet(data);
-  ws["!cols"] = columns.map((c) => {
-    const maxLen = Math.max(
-      c.label.length,
-      ...rows.map((r) => String(r[c.key] ?? "").length)
+  const body: Row[] = rows.map((row) =>
+    columns.map((column) => {
+      const raw = row[column.key];
+      if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+      return cellToText(raw);
+    })
+  );
+
+  const widths = columns.map((column) => {
+    const longest = rows.reduce(
+      (max, row) => Math.max(max, cellToText(row[column.key]).length),
+      column.label.length
     );
-    return { wch: Math.min(Math.max(maxLen + 3, 12), 45) };
+    return { width: Math.min(Math.max(longest + 3, 12), 45) };
   });
 
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "Data");
-  XLSX.writeFile(wb, `${filename}.xlsx`);
+  const blob = await writeXlsxFile([header, ...body], {
+    columns: widths,
+    sheet: "Data",
+  }).toBlob();
+
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${filename}.xlsx`;
+  anchor.click();
+  URL.revokeObjectURL(url);
 }
 
 export function downloadCSV(
   filename: string,
   columns: ExportColumn[],
   rows: Record<string, unknown>[]
-) {
-  const escapeCsv = (val: unknown) => {
-    const str = String(val ?? "");
-    if (str.includes(",") || str.includes('"') || str.includes("\n")) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
-  const header = columns.map((c) => escapeCsv(c.label)).join(",");
-  const lines = rows.map((r) =>
-    columns.map((c) => escapeCsv(r[c.key])).join(",")
-  );
-  const csv = "\uFEFF" + [header, ...lines].join("\r\n");
-  const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+): void {
+  const grid = [
+    columns.map((column) => column.label),
+    ...rows.map((row) => columns.map((column) => cellToText(row[column.key]))),
+  ];
+  const blob = new Blob([toCsv(grid)], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${filename}.csv`;
-  a.click();
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = `${filename}.csv`;
+  anchor.click();
   URL.revokeObjectURL(url);
+}
+
+function resolveOrientation(
+  columns: ExportColumn[],
+  orientation?: "portrait" | "landscape"
+): "portrait" | "landscape" {
+  if (orientation) return orientation;
+  return columns.length > 6 ? "landscape" : "portrait";
 }
 
 export function exportPDF(
   title: string,
   columns: ExportColumn[],
   rows: Record<string, unknown>[],
-  orientation: "portrait" | "landscape" = columns.length > 6
-    ? "landscape"
-    : "portrait"
-) {
-  const doc = new jsPDF({ orientation, unit: "mm", format: "a4" });
+  orientation?: "portrait" | "landscape"
+): void {
+  const doc = new jsPDF({
+    orientation: resolveOrientation(columns, orientation),
+    unit: "mm",
+    format: "a4",
+  });
   doc.setFillColor(6, 95, 70);
   doc.rect(0, 0, doc.internal.pageSize.getWidth(), 20, "F");
   doc.setTextColor(255, 255, 255);
@@ -170,8 +228,8 @@ export function exportPDF(
 
   autoTable(doc, {
     startY: 25,
-    head: [columns.map((c) => c.label)],
-    body: rows.map((r) => columns.map((c) => String(r[c.key] ?? ""))),
+    head: [columns.map((column) => column.label)],
+    body: rows.map((row) => columns.map((column) => cellToText(row[column.key]))),
     styles: { fontSize: 8, cellPadding: 2.5 },
     headStyles: { fillColor: [6, 95, 70], textColor: 255 },
     alternateRowStyles: { fillColor: [248, 250, 252] },
@@ -190,7 +248,11 @@ export function exportPDF(
   doc.save(`${title.toLowerCase().replace(/\s+/g, "-")}.pdf`);
 }
 
-function openPrintWindow(html: string, pageCss: string) {
+/* -------------------------------------------------------------------------- */
+/* Print helpers                                                              */
+/* -------------------------------------------------------------------------- */
+
+function openPrintWindow(html: string, pageCss: string): void {
   const w = window.open("", "_blank", "width=1024,height=768");
   if (!w) return;
   w.document.write(`<!DOCTYPE html>
@@ -228,16 +290,16 @@ export function printA4(
   title: string,
   columns: ExportColumn[],
   rows: Record<string, unknown>[],
-  orientation: "portrait" | "landscape" = columns.length > 6
-    ? "landscape"
-    : "portrait"
-) {
-  const th = columns.map((c) => `<th>${c.label}</th>`).join("");
+  orientation?: "portrait" | "landscape"
+): void {
+  const th = columns
+    .map((column) => `<th>${escapeHtml(column.label)}</th>`)
+    .join("");
   const trs = rows
     .map(
-      (r) =>
+      (row) =>
         `<tr>${columns
-          .map((c) => `<td>${String(r[c.key] ?? "")}</td>`)
+          .map((column) => `<td>${escapeHtml(cellToText(row[column.key]))}</td>`)
           .join("")}</tr>`
     )
     .join("");
@@ -246,26 +308,35 @@ export function printA4(
     <div class="header">
       <div>
         <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">${title}</div>
+        <div class="sub">${escapeHtml(title)}</div>
       </div>
-      <div class="sub">Printed: ${new Date().toLocaleString()}</div>
+      <div class="sub">Printed: ${escapeHtml(new Date().toLocaleString())}</div>
     </div>
     <table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>
   `;
-  openPrintWindow(html, `size: A4 ${orientation}; margin: 12mm;`);
+  openPrintWindow(
+    html,
+    `size: A4 ${resolveOrientation(columns, orientation)}; margin: 12mm;`
+  );
 }
 
-export function printThermal(title: string, lines: Array<{ label: string; value: string }>, footer?: string) {
+export function printThermal(
+  title: string,
+  lines: Array<{ label: string; value: string }>,
+  footer?: string
+): void {
   const w = window.open("", "_blank", "width=360,height=640");
   if (!w) return;
   const rowsHtml = lines
     .map(
-      (l) =>
-        `<div style="display:flex;justify-content:space-between;margin:4px 0;"><span>${l.label}</span><span style="font-weight:bold;">${l.value}</span></div>`
+      (line) =>
+        `<div style="display:flex;justify-content:space-between;margin:4px 0;"><span>${escapeHtml(
+          line.label
+        )}</span><span style="font-weight:bold;">${escapeHtml(line.value)}</span></div>`
     )
     .join("");
   w.document.write(`<!DOCTYPE html>
-  <html><head><title>${title}</title>
+  <html><head><title>${escapeHtml(title)}</title>
   <style>
     @page { size: 80mm auto; margin: 4mm; }
     body { font-family: 'Courier New', monospace; width: 72mm; margin: 0 auto; font-size: 11px; color: #000; }
@@ -273,11 +344,13 @@ export function printThermal(title: string, lines: Array<{ label: string; value:
   </style></head>
   <body>
     <div style="text-align:center;font-weight:bold;font-size:13px;">SHAUOOR WELFARE SOCIETY</div>
-    <div style="text-align:center;font-size:10px;">${title}</div>
+    <div style="text-align:center;font-size:10px;">${escapeHtml(title)}</div>
     <hr/>
     ${rowsHtml}
     <hr/>
-    <div style="text-align:center;font-size:10px;">${footer || "Thank you for supporting humanity."}</div>
+    <div style="text-align:center;font-size:10px;">${escapeHtml(
+      footer || "Thank you for supporting humanity."
+    )}</div>
     <script>window.onload = () => { setTimeout(() => { window.print(); }, 200); };</script>
   </body></html>`);
   w.document.close();
@@ -287,38 +360,40 @@ export function printPersonForm(
   kind: "Donor" | "Donee",
   person: Record<string, unknown>,
   sections: Array<{ title: string; fields: Array<{ label: string; key: string }> }>
-) {
+): void {
   const secHtml = sections
     .map((sec) => {
       const items = sec.fields
         .map(
-          (f) =>
-            `<div class="kv"><span class="k">${f.label}:</span><span>${String(
-              person[f.key] ?? "-"
+          (field) =>
+            `<div class="kv"><span class="k">${escapeHtml(field.label)}:</span><span>${escapeHtml(
+              cellToText(person[field.key]) || "-"
             )}</span></div>`
         )
         .join("");
-      return `<div class="box"><div style="font-weight:700;color:#065f46;margin-bottom:6px;font-size:12px;">${sec.title}</div><div class="grid">${items}</div></div>`;
+      return `<div class="box"><div style="font-weight:700;color:#065f46;margin-bottom:6px;font-size:12px;">${escapeHtml(
+        sec.title
+      )}</div><div class="grid">${items}</div></div>`;
     })
     .join("");
 
-  const pic = person.pictureUrl
-    ? `<img src="${String(person.pictureUrl)}" style="width:76px;height:86px;object-fit:cover;border:1px solid #cbd5e1;border-radius:4px;" />`
+  const picture = person.pictureUrl
+    ? `<img src="${escapeHtml(String(person.pictureUrl))}" style="width:76px;height:86px;object-fit:cover;border:1px solid #cbd5e1;border-radius:4px;" />`
     : `<div style="width:76px;height:86px;border:1px dashed #94a3b8;display:flex;align-items:center;justify-content:center;font-size:10px;color:#64748b;">Photo</div>`;
 
   const html = `
     <div class="header">
       <div>
         <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">${kind} Registration Form — Reg No: ${String(
-    person.membershipNo || person.registeredNo || person.id || ""
-  )}</div>
+        <div class="sub">${escapeHtml(kind)} Registration Form — Reg No: ${escapeHtml(
+          cellToText(person.membershipNo || person.registeredNo || person.id)
+        )}</div>
       </div>
-      ${pic}
+      ${picture}
     </div>
     ${secHtml}
     <div class="sigs">
-      <div class="sig">Applicant / ${kind} Signature</div>
+      <div class="sig">Applicant / ${escapeHtml(kind)} Signature</div>
       <div class="sig">Field Coordinator</div>
       <div class="sig">Verification Officer</div>
       <div class="sig">Authorized Signatory</div>
@@ -344,20 +419,24 @@ export function printVoucherA4(voucher: {
     partnerName?: string;
     analyticalText?: string;
   }>;
-}) {
+}): void {
   const rows = voucher.lines
     .map(
-      (l, i) => `
+      (line, index) => `
       <tr>
-        <td>${i + 1}</td>
-        <td><strong>${l.accountCode}</strong> — ${l.accountName}${
-        l.partnerName ? `<br/><span class="sub">Partner: ${l.partnerName}</span>` : ""
-      }</td>
-        <td>${l.narration || ""}${
-        l.analyticalText ? `<br/><span class="sub">${l.analyticalText}</span>` : ""
-      }</td>
-        <td class="num">${l.debit > 0 ? formatNum(l.debit) : "-"}</td>
-        <td class="num">${l.credit > 0 ? formatNum(l.credit) : "-"}</td>
+        <td>${index + 1}</td>
+        <td><strong>${escapeHtml(line.accountCode)}</strong> — ${escapeHtml(line.accountName)}${
+          line.partnerName
+            ? `<br/><span class="sub">Partner: ${escapeHtml(line.partnerName)}</span>`
+            : ""
+        }</td>
+        <td>${escapeHtml(line.narration)}${
+          line.analyticalText
+            ? `<br/><span class="sub">${escapeHtml(line.analyticalText)}</span>`
+            : ""
+        }</td>
+        <td class="num">${line.debit > 0 ? formatNum(line.debit) : "-"}</td>
+        <td class="num">${line.credit > 0 ? formatNum(line.credit) : "-"}</td>
       </tr>`
     )
     .join("");
@@ -366,17 +445,23 @@ export function printVoucherA4(voucher: {
     <div class="header">
       <div>
         <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">Double-Entry Accounting Voucher (${voucher.voucherType})</div>
+        <div class="sub">Double-Entry Accounting Voucher (${escapeHtml(
+          voucher.voucherType
+        )})</div>
       </div>
       <div style="text-align:right;">
-        <div style="font-weight:700;font-size:14px;">${voucher.voucherNo}</div>
-        <div class="sub">Date: ${voucher.voucherDate} · Status: ${voucher.status.toUpperCase()}</div>
+        <div style="font-weight:700;font-size:14px;">${escapeHtml(voucher.voucherNo)}</div>
+        <div class="sub">Date: ${escapeHtml(voucher.voucherDate)} · Status: ${escapeHtml(
+          voucher.status.toUpperCase()
+        )}</div>
       </div>
     </div>
     <div class="box">
-      <div class="kv"><span class="k">Narration:</span><span>${voucher.narration || "-"}</span></div>
-      <div class="kv" style="margin-top:4px;"><span class="k">Amount in Words:</span><span><strong>${amountInWords(
-        voucher.totalDebit
+      <div class="kv"><span class="k">Narration:</span><span>${escapeHtml(
+        voucher.narration || "-"
+      )}</span></div>
+      <div class="kv" style="margin-top:4px;"><span class="k">Amount in Words:</span><span><strong>${escapeHtml(
+        amountInWords(voucher.totalDebit)
       )}</strong></span></div>
     </div>
     <table>
@@ -390,7 +475,6 @@ export function printVoucherA4(voucher: {
         </tr>
       </tbody>
     </table>
-    <div style="margin-top:10px;font-size:10px;color:#64748b;text-align:right;">Page 1 of 1</div>
     <div class="sigs">
       <div class="sig">Prepared By</div>
       <div class="sig">Checked By (Accounts)</div>
@@ -425,25 +509,25 @@ export function printReceiptA4(receipt: {
     doneeName?: string;
     amount: number;
   }>;
-}) {
+}): void {
   const lineRows = receipt.lines
     .map(
-      (l, i) => `<tr>
-      <td>${i + 1}</td>
-      <td>${l.doneeName || "General Welfare"}</td>
-      <td>${l.category || "-"}</td>
-      <td>${l.fromDate} → ${l.toDate}</td>
-      <td class="num">${formatNum(l.amount)}</td>
+      (line, index) => `<tr>
+      <td>${index + 1}</td>
+      <td>${escapeHtml(line.doneeName || "General Welfare")}</td>
+      <td>${escapeHtml(line.category || "-")}</td>
+      <td>${escapeHtml(line.fromDate)} → ${escapeHtml(line.toDate)}</td>
+      <td class="num">${formatNum(line.amount)}</td>
     </tr>`
     )
     .join("");
 
   const distRows = receipt.distributions
     .map(
-      (d) => `<tr>
-      <td>${d.monthLabel}</td>
-      <td>${d.doneeName || "General Welfare"}</td>
-      <td class="num">${formatNum(d.amount)}</td>
+      (dist) => `<tr>
+      <td>${escapeHtml(dist.monthLabel)}</td>
+      <td>${escapeHtml(dist.doneeName || "General Welfare")}</td>
+      <td class="num">${formatNum(dist.amount)}</td>
     </tr>`
     )
     .join("");
@@ -455,19 +539,27 @@ export function printReceiptA4(receipt: {
         <div class="sub">Official Donation Receipt</div>
       </div>
       <div style="text-align:right;">
-        <div style="font-weight:700;font-size:14px;">${receipt.receiptNo}</div>
-        <div class="sub">Receipt Date: ${receipt.receiptDate} · Voucher: ${receipt.voucherNo || "-"}</div>
+        <div style="font-weight:700;font-size:14px;">${escapeHtml(receipt.receiptNo)}</div>
+        <div class="sub">Receipt Date: ${escapeHtml(receipt.receiptDate)} · Voucher: ${escapeHtml(
+          receipt.voucherNo || "-"
+        )}</div>
       </div>
     </div>
     <div class="box grid">
-      <div class="kv"><span class="k">Donor:</span><span>${receipt.donorName}</span></div>
-      <div class="kv"><span class="k">Donation Date:</span><span>${receipt.donationDate}</span></div>
+      <div class="kv"><span class="k">Donor:</span><span>${escapeHtml(receipt.donorName)}</span></div>
+      <div class="kv"><span class="k">Donation Date:</span><span>${escapeHtml(
+        receipt.donationDate
+      )}</span></div>
       <div class="kv"><span class="k">Fund Restriction:</span><span>${
-        receipt.restrictFund ? `Restricted (${receipt.fundName || "Fund"})` : "Unrestricted"
+        receipt.restrictFund
+          ? `Restricted (${escapeHtml(receipt.fundName || "Fund")})`
+          : "Unrestricted"
       }</span></div>
-      <div class="kv"><span class="k">Instrument Ref:</span><span>${receipt.instrumentNo || "Cash"}</span></div>
-      <div class="kv" style="grid-column:span 2;"><span class="k">Amount in Words:</span><span><strong>${amountInWords(
-        receipt.totalAmount
+      <div class="kv"><span class="k">Instrument Ref:</span><span>${escapeHtml(
+        receipt.instrumentNo || "Cash"
+      )}</span></div>
+      <div class="kv" style="grid-column:span 2;"><span class="k">Amount in Words:</span><span><strong>${escapeHtml(
+        amountInWords(receipt.totalAmount)
       )}</strong></span></div>
     </div>
     <table>
@@ -505,16 +597,16 @@ export function printDisbursementA4(batch: {
     programName?: string;
     paidAmount: number;
   }>;
-}) {
+}): void {
   const rows = batch.lines
     .map(
-      (l, i) => `<tr>
-      <td>${i + 1}</td>
-      <td>${l.receiptNo || "-"}</td>
-      <td>${l.donorName || "-"}</td>
-      <td>${l.doneeName || "-"} (${l.doneeCategory || "-"})</td>
-      <td>${l.programName || "-"}</td>
-      <td class="num">${formatNum(l.paidAmount)}</td>
+      (line, index) => `<tr>
+      <td>${index + 1}</td>
+      <td>${escapeHtml(line.receiptNo || "-")}</td>
+      <td>${escapeHtml(line.donorName || "-")}</td>
+      <td>${escapeHtml(line.doneeName || "-")} (${escapeHtml(line.doneeCategory || "-")})</td>
+      <td>${escapeHtml(line.programName || "-")}</td>
+      <td class="num">${formatNum(line.paidAmount)}</td>
     </tr>`
     )
     .join("");
@@ -523,13 +615,13 @@ export function printDisbursementA4(batch: {
     <div class="header">
       <div>
         <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">Welfare Disbursement Batch — ${batch.title}</div>
+        <div class="sub">Welfare Disbursement Batch — ${escapeHtml(batch.title)}</div>
       </div>
       <div style="text-align:right;">
-        <div style="font-weight:700;">${batch.batchNo}</div>
-        <div class="sub">Date: ${batch.batchDate} · Status: ${batch.status.toUpperCase()} · Voucher: ${
-    batch.voucherNo || "-"
-  }</div>
+        <div style="font-weight:700;">${escapeHtml(batch.batchNo)}</div>
+        <div class="sub">Date: ${escapeHtml(batch.batchDate)} · Status: ${escapeHtml(
+          batch.status.toUpperCase()
+        )} · Voucher: ${escapeHtml(batch.voucherNo || "-")}</div>
       </div>
     </div>
     <table>
@@ -537,8 +629,8 @@ export function printDisbursementA4(batch: {
       <tbody>
         ${rows}
         <tr style="font-weight:700;background:#f1f5f9;">
-          <td colspan="5" style="text-align:right;">TOTAL DISBURSED (${amountInWords(
-            batch.totalAmount
+          <td colspan="5" style="text-align:right;">TOTAL DISBURSED (${escapeHtml(
+            amountInWords(batch.totalAmount)
           )})</td>
           <td class="num">${formatNum(batch.totalAmount)}</td>
         </tr>

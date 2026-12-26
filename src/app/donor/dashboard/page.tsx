@@ -13,6 +13,7 @@ import {
   Calendar,
   Image as ImageIcon,
 } from "lucide-react";
+import AppImage from "@/components/AppImage";
 
 export default function DonorDashboardPage() {
   const router = useRouter();
@@ -103,7 +104,7 @@ export default function DonorDashboardPage() {
             <div className="space-y-3">
               {(supportedDonees || []).map((d: { id: number; name: string; category: string; problemType: string; pictureUrl: string; caseHistory: string; familyMembers: number }) => (
                 <div key={d.id} className="flex items-start gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200">
-                  <img
+                  <AppImage
                     src={d.pictureUrl || "/images/hero-welfare.png"}
                     alt={d.name}
                     className="w-14 h-14 rounded-xl object-cover shrink-0 border"
@@ -130,7 +131,7 @@ export default function DonorDashboardPage() {
                   {m.mediaType === "video" ? (
                     <video src={m.mediaUrl} controls className="h-32 w-full object-cover bg-black" />
                   ) : (
-                    <img src={m.mediaUrl} alt={m.mediaTitle} className="h-32 w-full object-cover" />
+                    <AppImage src={m.mediaUrl} alt={m.mediaTitle} className="h-32 w-full object-cover" />
                   )}
                   <div className="p-2.5 text-xs">
                     <div className="font-bold text-slate-900">{m.mediaTitle}</div>

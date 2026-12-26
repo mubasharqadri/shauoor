@@ -3,10 +3,25 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
 import { useToast } from "@/components/Providers";
 import { formatNum } from "@/lib/exports";
 import { Plus, Check, X, Trash2 } from "lucide-react";
+import { useListQuery } from "@/hooks/use-list-query";
+
+interface AdvanceListRow {
+  id: number;
+  employeeName: string;
+  advanceType: string;
+  monthKey: string;
+  amount: string;
+  status: string;
+  approvedBy: string;
+  voucherId: number | null;
+  voucherNo: string;
+}
 
 export default function AdvancesPage() {
   const { toast } = useToast();
@@ -21,15 +36,19 @@ export default function AdvancesPage() {
     reason: "",
   });
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["advances"],
-    queryFn: async () => (await fetch("/api/hrm/advances")).json(),
-  });
-  const { data: empData } = useQuery<{ rows: Array<{ id: number; fullName: string; salary: string; status: string }> }>({
-    queryKey: ["employees-mini"],
-    queryFn: async () => (await fetch("/api/hrm/employees")).json(),
-  });
-
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    setPage,
+    setPageSize,
+    refresh,
+  } = useListQuery<AdvanceListRow>({ url: "/api/hrm/advances", pageSize: 25 });
   const createMut = useMutation({
     mutationFn: async () => {
       const res = await fetch("/api/hrm/advances", {
@@ -42,7 +61,7 @@ export default function AdvancesPage() {
       return json;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["advances"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast("Advance request created");
       setModalOpen(false);
     },
@@ -61,7 +80,7 @@ export default function AdvancesPage() {
       return json;
     },
     onSuccess: (json, vars) => {
-      qc.invalidateQueries({ queryKey: ["advances"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast(
         vars.action === "approve"
           ? `Approved & posted voucher ${json.row?.voucherNo || ""}`
@@ -71,7 +90,6 @@ export default function AdvancesPage() {
     onError: (e) => toast((e as Error).message, "error"),
   });
 
-  const rows = data?.rows || [];
 
   return (
     <ErpShell
@@ -87,7 +105,12 @@ export default function AdvancesPage() {
       }
     >
       <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-        {isLoading ? (
+        {error ? (
+          <div className="p-8 text-center text-sm text-rose-600">
+            {error}
+            <button onClick={refresh} className="ml-2 underline font-semibold">Retry</button>
+          </div>
+        ) : isLoading ? (
           <div className="p-8 text-center text-sm text-slate-500">Loading advances...</div>
         ) : (
           <div className="overflow-x-auto">
@@ -105,7 +128,7 @@ export default function AdvancesPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((a: { id: number; employeeName: string; advanceType: string; monthKey: string; amount: string; status: string; approvedBy: string; voucherId: number | null; voucherNo: string }) => (
+                {rows.map((a) => (
                   <tr key={a.id}>
                     <td className="px-4 py-3 font-semibold">{a.employeeName}</td>
                     <td className="px-4 py-3">{a.advanceType}</td>
@@ -146,7 +169,7 @@ export default function AdvancesPage() {
                         <button
                           onClick={async () => {
                             await fetch(`/api/hrm/advances/${a.id}`, { method: "DELETE" });
-                            qc.invalidateQueries({ queryKey: ["advances"] });
+                            qc.invalidateQueries({ queryKey: ["list"] });
                           }}
                           className="p-1.5 text-rose-600 hover:bg-rose-50 rounded"
                         >
@@ -159,6 +182,19 @@ export default function AdvancesPage() {
               </tbody>
             </table>
           </div>
+        )}
+
+        {total > 0 && (
+          <Pagination
+            total={total}
+            page={page}
+            pageSize={pageSize}
+            totalPages={totalPages}
+            onPageChange={setPage}
+            onPageSizeChange={setPageSize}
+            isLoading={isFetching}
+            itemLabel="advance requests"
+          />
         )}
       </div>
 
@@ -177,14 +213,14 @@ export default function AdvancesPage() {
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Employee *</label>
-              <select required value={form.employeeId} onChange={(e) => setForm({ ...form, employeeId: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                <option value="">Select Employee...</option>
-                {(empData?.rows || []).map((em) => (
-                  <option key={em.id} value={String(em.id)}>
-                    {em.fullName} (Salary: {formatNum(em.salary)} · {em.status})
-                  </option>
-                ))}
-              </select>
+              <LookupSelect
+                entity="employees"
+                required
+                value={form.employeeId}
+                onChange={(value) => setForm({ ...form, employeeId: value })}
+                placeholder="Select Employee..."
+                emptyLabel="Clear employee"
+              />
             </div>
             <div>
               <label className="block text-xs font-semibold mb-1">Advance Type</label>

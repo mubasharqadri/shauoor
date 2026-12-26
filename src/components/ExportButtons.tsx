@@ -7,6 +7,7 @@ import {
   Download,
   Printer,
   Receipt,
+  Loader2,
 } from "lucide-react";
 import {
   exportExcel,
@@ -16,64 +17,112 @@ import {
   printThermal,
   type ExportColumn,
 } from "@/lib/exports";
+import { useToast } from "./Providers";
 
 export default function ExportButtons({
   title,
   filename,
   columns,
   rows,
+  fetchRows,
   thermalBuilder,
   showOrientationToggle = true,
 }: {
   title: string;
   filename: string;
   columns: ExportColumn[];
-  rows: Record<string, unknown>[];
-  thermalBuilder?: () => { title: string; lines: Array<{ label: string; value: string }>; footer?: string };
+  /** Rows already on screen (used as a fallback). */
+  rows?: object[];
+  /**
+   * Loads the complete, filtered collection from the API. Pass this on
+   * paginated pages so exports always contain every matching record rather
+   * than only the page currently visible.
+   */
+  fetchRows?: () => Promise<object[]>;
+  thermalBuilder?: () => {
+    title: string;
+    lines: Array<{ label: string; value: string }>;
+    footer?: string;
+  };
   showOrientationToggle?: boolean;
 }) {
+  const { toast } = useToast();
   const [orientation, setOrientation] = useState<"portrait" | "landscape">(
     columns.length > 6 ? "landscape" : "portrait"
   );
+  const [busy, setBusy] = useState(false);
+
+  const resolveRows = async (): Promise<Record<string, unknown>[]> => {
+    const data = fetchRows ? await fetchRows() : (rows ?? []);
+    return data as Record<string, unknown>[];
+  };
+
+  const run = async (label: string, action: (data: Record<string, unknown>[]) => void | Promise<void>) => {
+    setBusy(true);
+    try {
+      const data = await resolveRows();
+      if (data.length === 0) {
+        toast(`Nothing to export — no ${title.toLowerCase()} records match.`, "error");
+        return;
+      }
+      await action(data);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : `${label} export failed`, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const buttonClass =
+    "inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 transition disabled:opacity-50 disabled:cursor-not-allowed";
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 no-print">
       {showOrientationToggle && (
         <select
           value={orientation}
-          onChange={(e) => setOrientation(e.target.value as "portrait" | "landscape")}
+          onChange={(event) =>
+            setOrientation(event.target.value as "portrait" | "landscape")
+          }
           className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs text-slate-700"
-          title="Print & PDF Page Orientation"
+          title="Print & PDF page orientation"
         >
           <option value="portrait">A4 Portrait</option>
           <option value="landscape">A4 Landscape</option>
         </select>
       )}
+
+      {busy && <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700" />}
+
       <button
         type="button"
-        onClick={() => exportExcel(filename, columns, rows)}
-        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200 transition"
+        disabled={busy}
+        onClick={() => run("Excel", (data) => exportExcel(filename, columns, data))}
+        className={`${buttonClass} hover:bg-emerald-50 hover:text-emerald-800 hover:border-emerald-200`}
       >
         <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" /> Excel
       </button>
       <button
         type="button"
-        onClick={() => exportPDF(title, columns, rows, orientation)}
-        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-rose-50 hover:text-rose-800 hover:border-rose-200 transition"
+        disabled={busy}
+        onClick={() => run("PDF", (data) => exportPDF(title, columns, data, orientation))}
+        className={`${buttonClass} hover:bg-rose-50 hover:text-rose-800 hover:border-rose-200`}
       >
         <FileText className="w-3.5 h-3.5 text-rose-600" /> PDF
       </button>
       <button
         type="button"
-        onClick={() => downloadCSV(filename, columns, rows)}
-        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 transition"
+        disabled={busy}
+        onClick={() => run("CSV", (data) => downloadCSV(filename, columns, data))}
+        className={`${buttonClass} hover:bg-slate-100`}
       >
         <Download className="w-3.5 h-3.5 text-slate-600" /> CSV
       </button>
       <button
         type="button"
-        onClick={() => printA4(title, columns, rows, orientation)}
-        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-slate-100 transition"
+        disabled={busy}
+        onClick={() => run("Print", (data) => printA4(title, columns, data, orientation))}
+        className={`${buttonClass} hover:bg-slate-100`}
       >
         <Printer className="w-3.5 h-3.5 text-slate-700" /> Print A4
       </button>
@@ -81,10 +130,10 @@ export default function ExportButtons({
         <button
           type="button"
           onClick={() => {
-            const t = thermalBuilder();
-            printThermal(t.title, t.lines, t.footer);
+            const thermal = thermalBuilder();
+            printThermal(thermal.title, thermal.lines, thermal.footer);
           }}
-          className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700 hover:bg-amber-50 hover:text-amber-900 transition"
+          className={`${buttonClass} hover:bg-amber-50 hover:text-amber-900`}
         >
           <Receipt className="w-3.5 h-3.5 text-amber-700" /> 80mm
         </button>

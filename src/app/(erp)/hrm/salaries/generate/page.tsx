@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
@@ -28,8 +28,17 @@ interface PreviewLine {
 export default function GeneratePayrollPage() {
   const router = useRouter();
   const { toast } = useToast();
-  const [monthKey, setMonthKey] = useState(new Date().toISOString().slice(0, 7));
-  const [lines, setLines] = useState<PreviewLine[]>([]);
+  const [monthKey, setMonthKey] = useState(
+    () => new Date().toISOString().slice(0, 7)
+  );
+  /**
+   * Edits are stored per employee instead of copying the preview into state.
+   * Changing the month therefore always shows fresh server figures, and no
+   * effect is needed to keep React state in sync with query data.
+   */
+  const [overrides, setOverrides] = useState<
+    Record<number, Partial<PreviewLine>>
+  >({});
   const [posting, setPosting] = useState(false);
 
   const { data, isLoading } = useQuery({
@@ -38,26 +47,28 @@ export default function GeneratePayrollPage() {
       (await fetch(`/api/hrm/salaries/generate?monthKey=${monthKey}`)).json(),
   });
 
-  useEffect(() => {
-    if (data?.preview) setLines(data.preview);
-  }, [data?.preview]);
+  const lines = useMemo<PreviewLine[]>(() => {
+    const preview = (data?.preview ?? []) as PreviewLine[];
+    return preview.map((line) => {
+      const merged = { ...line, ...(overrides[line.employeeId] ?? {}) };
+      const grossSalary =
+        Number(merged.basicSalary || 0) + Number(merged.allowances || 0);
+      const netSalary = Math.max(
+        0,
+        grossSalary -
+          Number(merged.taxAmount || 0) -
+          Number(merged.loanDeduction || 0) -
+          Number(merged.advanceDeduction || 0) -
+          Number(merged.otherDeductions || 0)
+      );
+      return { ...merged, grossSalary, netSalary };
+    });
+  }, [data?.preview, overrides]);
 
   const updateLine = (idx: number, patch: Partial<PreviewLine>) => {
-    setLines((prev) => {
-      const next = [...prev];
-      const cur = { ...next[idx], ...patch };
-      cur.grossSalary = Number(cur.basicSalary || 0) + Number(cur.allowances || 0);
-      cur.netSalary = Math.max(
-        0,
-        cur.grossSalary -
-          Number(cur.taxAmount || 0) -
-          Number(cur.loanDeduction || 0) -
-          Number(cur.advanceDeduction || 0) -
-          Number(cur.otherDeductions || 0)
-      );
-      next[idx] = cur;
-      return next;
-    });
+    const employeeId = lines[idx]?.employeeId;
+    if (!employeeId) return;
+    setOverrides((prev) => ({ ...prev, [employeeId]: { ...prev[employeeId], ...patch } }));
   };
 
   const handlePost = async () => {
@@ -101,7 +112,10 @@ export default function GeneratePayrollPage() {
             <input
               type="month"
               value={monthKey}
-              onChange={(e) => setMonthKey(e.target.value)}
+              onChange={(e) => {
+                setMonthKey(e.target.value);
+                setOverrides({});
+              }}
               className="h-9 rounded-lg border border-slate-300 px-3 text-sm"
             />
           </div>

@@ -1,38 +1,67 @@
 "use client";
 
 import React, { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import { useToast } from "@/components/Providers";
+import { useListQuery } from "@/hooks/use-list-query";
 import { Plus, Trash2 } from "lucide-react";
 
 const TABS = [
-  { key: "companies", label: "Companies", endpoint: "/api/setup/companies" },
-  { key: "countries", label: "Countries", endpoint: "/api/setup/countries" },
-  { key: "provinces", label: "Provinces", endpoint: "/api/setup/provinces" },
-  { key: "districts", label: "Districts", endpoint: "/api/setup/districts" },
-  { key: "cities", label: "Cities", endpoint: "/api/setup/cities" },
-  { key: "areas", label: "Areas", endpoint: "/api/setup/areas" },
-  { key: "costCenters", label: "Cost Centers / Funds", endpoint: "/api/setup/cost-centers" },
+  { key: "companies", label: "Companies", endpoint: "/api/setup/companies", deleteViaQuery: false },
+  { key: "countries", label: "Countries", endpoint: "/api/setup/countries", deleteViaQuery: false },
+  { key: "provinces", label: "Provinces", endpoint: "/api/setup/provinces", deleteViaQuery: false },
+  { key: "districts", label: "Districts", endpoint: "/api/setup/districts", deleteViaQuery: false },
+  { key: "cities", label: "Cities", endpoint: "/api/setup/cities", deleteViaQuery: false },
+  { key: "areas", label: "Areas", endpoint: "/api/setup/areas", deleteViaQuery: true },
+  {
+    key: "costCenters",
+    label: "Cost Centers / Funds",
+    endpoint: "/api/setup/cost-centers",
+    deleteViaQuery: false,
+  },
 ] as const;
+
+type TabKey = (typeof TABS)[number]["key"];
+
+const DETAIL_COLUMN: Record<TabKey, (row: Record<string, unknown>) => string> = {
+  companies: (row) => String(row.regNo || row.tagline || row.city || "-"),
+  countries: (row) => `${String(row.isoCode || "-")} · ${String(row.phoneCode || "-")}`,
+  provinces: (row) => `Country #${String(row.countryId ?? "-")}`,
+  districts: (row) => `Province #${String(row.provinceId ?? "-")}`,
+  cities: (row) => `District #${String(row.districtId ?? "-")}`,
+  areas: (row) => `City #${String(row.cityId ?? "-")}`,
+  costCenters: (row) => String(row.code || row.description || "-"),
+};
 
 export default function SetupLocationsPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("costCenters");
+  const [tab, setTab] = useState<TabKey>("costCenters");
   const [form, setForm] = useState<Record<string, string>>({});
 
-  const { data: loc } = useQuery({
-    queryKey: ["setup-locations"],
-    queryFn: async () => (await fetch("/api/setup/locations")).json(),
-  });
+  const currentTab = TABS.find((entry) => entry.key === tab) ?? TABS[0];
 
-  const { data: compData } = useQuery({
-    queryKey: ["setup-companies"],
-    queryFn: async () => (await fetch("/api/setup/companies")).json(),
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    searchInput,
+    setSearch,
+    setPage,
+    setPageSize,
+    refresh,
+  } = useListQuery<Record<string, unknown>>({
+    url: currentTab.endpoint,
+    pageSize: 50,
   });
-
-  const currentTab = TABS.find((t) => t.key === tab)!;
 
   const createMut = useMutation({
     mutationFn: async () => {
@@ -43,29 +72,38 @@ export default function SetupLocationsPage() {
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed");
+      return json;
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["setup-locations"] });
-      qc.invalidateQueries({ queryKey: ["setup-companies"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
+      qc.invalidateQueries({ queryKey: ["lookup"] });
+      qc.invalidateQueries({ queryKey: ["lookup-one"] });
       setForm({});
       toast(`${currentTab.label} entry created`);
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
 
-  const deleteItem = async (id: number) => {
-    const url =
-      tab === "areas"
-        ? `/api/setup/areas?id=${id}`
+  const deleteMut = useMutation({
+    mutationFn: async (id: number) => {
+      const url = currentTab.deleteViaQuery
+        ? `${currentTab.endpoint}?id=${id}`
         : `${currentTab.endpoint}/${id}`;
-    await fetch(url, { method: "DELETE" });
-    qc.invalidateQueries({ queryKey: ["setup-locations"] });
-    qc.invalidateQueries({ queryKey: ["setup-companies"] });
-    toast("Deleted");
-  };
-
-  const rows: Record<string, unknown>[] =
-    tab === "companies" ? compData?.rows || [] : loc?.[tab] || [];
+      const res = await fetch(url, { method: "DELETE" });
+      if (!res.ok) {
+        const json = await res.json().catch(() => ({}));
+        throw new Error(json.error || "Delete failed");
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["list"] });
+      qc.invalidateQueries({ queryKey: ["lookup"] });
+      qc.invalidateQueries({ queryKey: ["lookup-one"] });
+      if (rows.length === 1 && page > 1) setPage(page - 1);
+      toast("Deleted");
+    },
+    onError: (e) => toast((e as Error).message, "error"),
+  });
 
   return (
     <ErpShell
@@ -74,26 +112,29 @@ export default function SetupLocationsPage() {
     >
       <div className="space-y-4">
         <div className="flex flex-wrap gap-1 bg-white border border-slate-200 rounded-xl p-1">
-          {TABS.map((t) => (
+          {TABS.map((entry) => (
             <button
-              key={t.key}
+              key={entry.key}
               onClick={() => {
-                setTab(t.key);
+                setTab(entry.key);
                 setForm({});
+                setSearch("");
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
-                tab === t.key ? "bg-emerald-800 text-white" : "text-slate-600 hover:bg-slate-50"
+                tab === entry.key
+                  ? "bg-emerald-800 text-white"
+                  : "text-slate-600 hover:bg-slate-50"
               }`}
             >
-              {t.label}
+              {entry.label}
             </button>
           ))}
         </div>
 
         <div className="grid lg:grid-cols-12 gap-6">
           <form
-            onSubmit={(e) => {
-              e.preventDefault();
+            onSubmit={(event) => {
+              event.preventDefault();
               createMut.mutate();
             }}
             className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 space-y-3 h-fit"
@@ -101,70 +142,142 @@ export default function SetupLocationsPage() {
             <h3 className="font-bold text-sm text-slate-900">Add to {currentTab.label}</h3>
 
             {tab === "provinces" && (
-              <select required value={form.countryId || ""} onChange={(e) => setForm({ ...form, countryId: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm bg-white">
-                <option value="">Select Country...</option>
-                {(loc?.countries || []).map((c: { id: number; name: string }) => (
-                  <option key={c.id} value={String(c.id)}>{c.name}</option>
-                ))}
-              </select>
+              <LookupSelect
+                entity="countries"
+                required
+                value={form.countryId || ""}
+                onChange={(value) => setForm({ ...form, countryId: value })}
+                placeholder="Select Country..."
+                emptyLabel="Clear country"
+              />
             )}
             {tab === "districts" && (
-              <select required value={form.provinceId || ""} onChange={(e) => setForm({ ...form, provinceId: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm bg-white">
-                <option value="">Select Province...</option>
-                {(loc?.provinces || []).map((p: { id: number; name: string }) => (
-                  <option key={p.id} value={String(p.id)}>{p.name}</option>
-                ))}
-              </select>
+              <LookupSelect
+                entity="provinces"
+                required
+                value={form.provinceId || ""}
+                onChange={(value) => setForm({ ...form, provinceId: value })}
+                placeholder="Select Province..."
+                emptyLabel="Clear province"
+              />
             )}
             {tab === "cities" && (
-              <select required value={form.districtId || ""} onChange={(e) => setForm({ ...form, districtId: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm bg-white">
-                <option value="">Select District...</option>
-                {(loc?.districts || []).map((d: { id: number; name: string }) => (
-                  <option key={d.id} value={String(d.id)}>{d.name}</option>
-                ))}
-              </select>
+              <LookupSelect
+                entity="districts"
+                required
+                value={form.districtId || ""}
+                onChange={(value) => setForm({ ...form, districtId: value })}
+                placeholder="Select District..."
+                emptyLabel="Clear district"
+              />
             )}
             {tab === "areas" && (
-              <select required value={form.cityId || ""} onChange={(e) => setForm({ ...form, cityId: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm bg-white">
-                <option value="">Select City...</option>
-                {(loc?.cities || []).map((c: { id: number; name: string }) => (
-                  <option key={c.id} value={String(c.id)}>{c.name}</option>
-                ))}
-              </select>
+              <LookupSelect
+                entity="cities"
+                required
+                value={form.cityId || ""}
+                onChange={(value) => setForm({ ...form, cityId: value })}
+                placeholder="Select City..."
+                emptyLabel="Clear city"
+              />
             )}
 
             {tab === "costCenters" && (
-              <input required placeholder="Code (e.g. CC-EDU)" value={form.code || ""} onChange={(e) => setForm({ ...form, code: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm" />
+              <input
+                required
+                placeholder="Code (e.g. CC-EDU)"
+                value={form.code || ""}
+                onChange={(event) => setForm({ ...form, code: event.target.value })}
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+              />
             )}
 
-            <input required placeholder="Name *" value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm" />
+            <input
+              required
+              placeholder="Name *"
+              value={form.name || ""}
+              onChange={(event) => setForm({ ...form, name: event.target.value })}
+              className="w-full rounded-lg border px-3 py-2 text-sm"
+            />
 
             {tab === "countries" && (
               <div className="grid grid-cols-2 gap-2">
-                <input placeholder="ISO (PK)" value={form.isoCode || ""} onChange={(e) => setForm({ ...form, isoCode: e.target.value })} className="rounded-lg border px-3 py-2 text-sm" />
-                <input placeholder="Phone (+92)" value={form.phoneCode || ""} onChange={(e) => setForm({ ...form, phoneCode: e.target.value })} className="rounded-lg border px-3 py-2 text-sm" />
+                <input
+                  placeholder="ISO (PK)"
+                  value={form.isoCode || ""}
+                  onChange={(event) => setForm({ ...form, isoCode: event.target.value })}
+                  className="rounded-lg border px-3 py-2 text-sm"
+                />
+                <input
+                  placeholder="Phone (+92)"
+                  value={form.phoneCode || ""}
+                  onChange={(event) => setForm({ ...form, phoneCode: event.target.value })}
+                  className="rounded-lg border px-3 py-2 text-sm"
+                />
               </div>
             )}
 
             {tab === "companies" && (
               <>
-                <input placeholder="Tagline" value={form.tagline || ""} onChange={(e) => setForm({ ...form, tagline: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm" />
-                <input placeholder="Reg No" value={form.regNo || ""} onChange={(e) => setForm({ ...form, regNo: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm" />
-                <input placeholder="NTN" value={form.ntn || ""} onChange={(e) => setForm({ ...form, ntn: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm" />
-                <input placeholder="City" value={form.city || ""} onChange={(e) => setForm({ ...form, city: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm" />
+                <input
+                  placeholder="Tagline"
+                  value={form.tagline || ""}
+                  onChange={(event) => setForm({ ...form, tagline: event.target.value })}
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                />
+                <input
+                  placeholder="Reg No"
+                  value={form.regNo || ""}
+                  onChange={(event) => setForm({ ...form, regNo: event.target.value })}
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                />
+                <input
+                  placeholder="NTN"
+                  value={form.ntn || ""}
+                  onChange={(event) => setForm({ ...form, ntn: event.target.value })}
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                />
+                <input
+                  placeholder="City"
+                  value={form.city || ""}
+                  onChange={(event) => setForm({ ...form, city: event.target.value })}
+                  className="w-full rounded-lg border px-3 py-2 text-sm"
+                />
               </>
             )}
 
             {tab === "costCenters" && (
-              <textarea placeholder="Description" value={form.description || ""} onChange={(e) => setForm({ ...form, description: e.target.value })} className="w-full rounded-lg border px-3 py-2 text-sm" />
+              <textarea
+                placeholder="Description"
+                value={form.description || ""}
+                onChange={(event) => setForm({ ...form, description: event.target.value })}
+                className="w-full rounded-lg border px-3 py-2 text-sm"
+              />
             )}
 
-            <button type="submit" className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-bold">
+            <button
+              type="submit"
+              disabled={createMut.isPending}
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-bold disabled:opacity-60"
+            >
               <Plus className="w-4 h-4" /> Add {currentTab.label}
             </button>
           </form>
 
           <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+              <span className="text-xs font-semibold text-slate-600">
+                {total.toLocaleString()} {currentTab.label.toLowerCase()} record(s)
+              </span>
+              <input
+                type="text"
+                value={searchInput}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder={`Search ${currentTab.label.toLowerCase()}...`}
+                className="h-9 w-56 rounded-lg border border-slate-300 px-3 text-sm"
+              />
+            </div>
+
             <table className="w-full text-xs text-left">
               <thead className="bg-slate-50 border-b text-slate-600 uppercase text-[11px]">
                 <tr>
@@ -175,25 +288,71 @@ export default function SetupLocationsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {rows.map((r) => (
-                  <tr key={String(r.id)}>
-                    <td className="px-4 py-2.5 font-mono text-slate-500">#{String(r.id)}</td>
-                    <td className="px-4 py-2.5 font-bold">{String(r.name)}</td>
-                    <td className="px-4 py-2.5 text-slate-600">
-                      {String(r.code || r.isoCode || r.tagline || r.description || "-")}
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      <button
-                        onClick={() => deleteItem(Number(r.id))}
-                        className="p-1.5 text-rose-600 hover:bg-rose-50 rounded"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
+                {error ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-rose-600">
+                      {error}
+                      <button onClick={refresh} className="ml-2 underline font-semibold">
+                        Retry
                       </button>
                     </td>
                   </tr>
-                ))}
+                ) : isLoading ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                      Loading {currentTab.label.toLowerCase()}...
+                    </td>
+                  </tr>
+                ) : rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                      No records match this search.
+                    </td>
+                  </tr>
+                ) : (
+                  rows.map((row) => (
+                    <tr key={String(row.id)}>
+                      <td className="px-4 py-2.5 font-mono text-slate-500">#{String(row.id)}</td>
+                      <td className="px-4 py-2.5 font-bold">{String(row.name)}</td>
+                      <td className="px-4 py-2.5 text-slate-600">
+                        {DETAIL_COLUMN[tab](row)}
+                      </td>
+                      <td className="px-4 py-2.5 text-right">
+                        <button
+                          onClick={() => {
+                            if (
+                              window.confirm(
+                                `Delete "${String(row.name)}" from ${currentTab.label}?`
+                              )
+                            ) {
+                              deleteMut.mutate(Number(row.id));
+                            }
+                          }}
+                          disabled={deleteMut.isPending}
+                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded disabled:opacity-50"
+                          title="Delete"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
+
+            {total > 0 && (
+              <Pagination
+                total={total}
+                page={page}
+                pageSize={pageSize}
+                totalPages={totalPages}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                isLoading={isFetching}
+                itemLabel="records"
+              />
+            )}
           </div>
         </div>
       </div>
