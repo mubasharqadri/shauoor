@@ -57,9 +57,10 @@ export default function VoucherViewDialog({
   if (!voucherId) return null;
   const v = data?.row;
 
-  const handlePrint = () => {
+  const handlePrint = (paper: "A4" | "A5" = "A4") => {
     if (!v) return;
-    printVoucherA4({
+    printVoucherA4(
+      {
       voucherNo: v.voucherNo,
       voucherType: v.voucherType,
       voucherDate: v.voucherDate,
@@ -80,13 +81,15 @@ export default function VoucherViewDialog({
                 .map((a) => `${a.costCenterName} (${a.percentage}%)`)
                 .join(", ")
             : l.costCenterName || "",
-      })),
-    });
+        })),
+      },
+      { paper }
+    );
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-3xl w-full max-h-[90vh] flex flex-col">
+      <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-5xl w-full max-h-[92vh] flex flex-col">
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h3 className="text-base font-bold text-slate-900">
@@ -101,12 +104,20 @@ export default function VoucherViewDialog({
           </div>
           <div className="flex items-center gap-2">
             {v && (
-              <button
-                onClick={handlePrint}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900"
-              >
-                <Printer className="w-3.5 h-3.5" /> Print A4
-              </button>
+              <>
+                <button
+                  onClick={() => handlePrint("A4")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900"
+                >
+                  <Printer className="w-3.5 h-3.5" /> A4
+                </button>
+                <button
+                  onClick={() => handlePrint("A5")}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold hover:bg-emerald-800"
+                >
+                  <Printer className="w-3.5 h-3.5" /> A5
+                </button>
+              </>
             )}
             <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100">
               <X className="w-4 h-4" />

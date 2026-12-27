@@ -74,6 +74,9 @@ export async function GET(req: NextRequest) {
       fullName: emp.fullName,
       department: emp.department,
       designation: emp.designation,
+      paymentMode: emp.paymentMode === "bank" ? "bank" : "cash",
+      bankName: emp.bankName ?? "",
+      bankAccountNo: emp.bankAccountNo ?? "",
       basicSalary: basic,
       allowances,
       otherDeductions: 0,
@@ -102,7 +105,17 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const slabs = await db.select().from(taxSlabs).orderBy(asc(taxSlabs.minIncome));
+    const [slabs, allEmps] = await Promise.all([
+      db.select().from(taxSlabs).orderBy(asc(taxSlabs.minIncome)),
+      db
+        .select({
+          id: employees.id,
+          paymentMode: employees.paymentMode,
+          bankName: employees.bankName,
+          bankAccountNo: employees.bankAccountNo,
+        })
+        .from(employees),
+    ]);
 
     let totalGross = 0;
     let totalTax = 0;
@@ -127,8 +140,13 @@ export async function POST(req: NextRequest) {
       totalDeductions += otherDed + loanDed + advDed;
       totalNet += net;
 
+      const empRecord = allEmps.find((emp) => emp.id === Number(l.employeeId));
+      const mode = String(l.paymentMode ?? empRecord?.paymentMode ?? "cash") === "bank" ? "bank" : "cash";
       return {
         employeeId: Number(l.employeeId),
+        paymentMode: mode,
+        bankName: String(l.bankName ?? empRecord?.bankName ?? ""),
+        bankAccountNo: String(l.bankAccountNo ?? empRecord?.bankAccountNo ?? ""),
         basic,
         allowances,
         otherDed,
@@ -211,6 +229,9 @@ export async function POST(req: NextRequest) {
         advanceDeduction: c.advDed.toFixed(2),
         grossSalary: c.gross.toFixed(2),
         netSalary: c.net.toFixed(2),
+        paymentMode: c.paymentMode,
+        bankName: c.bankName,
+        bankAccountNo: c.bankAccountNo,
         status: "Paid",
       });
     }

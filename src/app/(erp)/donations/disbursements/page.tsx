@@ -26,6 +26,8 @@ import {
   Pencil,
   Upload,
   Loader2,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { readJson } from "@/lib/http";
 
@@ -321,6 +323,12 @@ export default function DisbursementsPage() {
     `Assalam-o-Alaikum,\n\nWelfare disbursement ${b.batchNo} (${b.batchDate}) — ${b.title}\n` +
     `Beneficiaries: ${b.lines?.length ?? 0}\nTotal paid: PKR ${formatNum(b.totalAmount)}\n` +
     `Voucher: ${b.voucherNo || "-"}\n\nShauoor Welfare Society`;
+
+  /* View-dialog navigation: previous / next batch within the current page. */
+  const viewBatchIndex = viewBatch ? rows.findIndex((row) => row.id === viewBatch.id) : -1;
+  const viewBatchPrevious = viewBatchIndex > 0 ? rows[viewBatchIndex - 1] : null;
+  const viewBatchNext =
+    viewBatchIndex >= 0 && viewBatchIndex < rows.length - 1 ? rows[viewBatchIndex + 1] : null;
 
   const exportCols = [
     { key: "batchNo", label: "Batch No" },
@@ -898,6 +906,39 @@ export default function DisbursementsPage() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-lg border border-slate-200 overflow-hidden">
+                  <button
+                    onClick={() => viewBatchPrevious && setViewBatch(viewBatchPrevious)}
+                    disabled={!viewBatchPrevious}
+                    title="Previous batch"
+                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-2 text-[10px] font-semibold text-slate-500">
+                    {viewBatchIndex >= 0 ? `${viewBatchIndex + 1} / ${rows.length}` : "-"}
+                  </span>
+                  <button
+                    onClick={() => viewBatchNext && setViewBatch(viewBatchNext)}
+                    disabled={!viewBatchNext}
+                    title="Next batch"
+                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+                {viewBatch.status !== "paid" && viewBatch.status !== "cancelled" && (
+                  <button
+                    onClick={() => {
+                      const target = viewBatch;
+                      setViewBatch(null);
+                      if (target) void openEdit(target);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-200 bg-white text-emerald-800 text-xs font-semibold"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Edit
+                  </button>
+                )}
                 <ShareActions
                   phone={viewBatch.lines?.[0]?.donorPhone}
                   email={viewBatch.lines?.[0]?.donorEmail}

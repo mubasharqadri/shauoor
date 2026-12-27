@@ -101,6 +101,15 @@ const SPECS: Record<GeoTarget, GeoSpec> = {
   },
 };
 
+/** Field name that carries the parent's display name on list rows. */
+const PARENT_LABEL_KEY: Record<GeoTarget, string> = {
+  countries: "countryName",
+  provinces: "countryName",
+  districts: "provinceName",
+  cities: "districtName",
+  areas: "cityName",
+};
+
 const PARENT_TABLE: Record<string, GeoSpec> = {
   countries: SPECS.countries,
   provinces: SPECS.provinces,
@@ -325,7 +334,8 @@ export async function attachParentName<T extends Record<string, unknown>>(
 
   const parentLookup = await loadLookup(spec.parent as GeoTarget);
   const byId = new Map(parentLookup.map((row) => [row.id, row.name]));
-  const labelKey = `${spec.parent!.replace(/s$/, "")}Name`;
+  // Explicit names: naive de-pluralisation turns "countries" into "countrie".
+  const labelKey = PARENT_LABEL_KEY[target];
 
   return rows.map((row) => {
     const id = Number(row[spec.fk as string] ?? 0);

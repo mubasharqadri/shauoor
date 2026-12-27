@@ -10,6 +10,8 @@ import ImportModal from "@/components/ImportModal";
 import { useToast } from "@/components/Providers";
 import { useListQuery } from "@/hooks/use-list-query";
 import EntrySuccessActions from "@/components/EntrySuccessActions";
+import RecordViewDialog from "@/components/RecordViewDialog";
+import { printReport } from "@/lib/exports";
 
 interface RemoteRequestRow {
   id: number;
@@ -20,7 +22,7 @@ interface RemoteRequestRow {
   reason: string;
   status: string;
 }
-import { Plus, Upload, Check, Trash2, Laptop, X } from "lucide-react";
+import { Plus, Upload, Check, Trash2, Laptop, X, Eye, Pencil, Loader2 } from "lucide-react";
 import { readJson } from "@/lib/http";
 
 export default function AttendancePage() {
@@ -30,6 +32,21 @@ export default function AttendancePage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [remoteModal, setRemoteModal] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [viewAtt, setViewAtt] = useState<Record<string, unknown> | null>(null);
+  const [editAtt, setEditAtt] = useState<Record<string, unknown> | null>(null);
+  const [editForm, setEditForm] = useState({
+    employeeId: "",
+    date: "",
+    status: "Present",
+    officeTimeIn: "09:00",
+    officeTimeOut: "17:00",
+    checkIn: "",
+    checkOut: "",
+    lateMinutes: "0",
+    mode: "office",
+    remarks: "",
+  });
+  const [loadingAtt, setLoadingAtt] = useState(false);
 
   const today = new Date().toISOString().slice(0, 10);
   const [form, setForm] = useState({
@@ -157,6 +174,88 @@ export default function AttendancePage() {
 
   const remotes = remoteData?.rows || [];
 
+  /** Opens a register row in the view or edit dialog (full record from the API). */
+  const openAtt = async (row: Record<string, unknown>, mode: "view" | "edit") => {
+    setLoadingAtt(true);
+    try {
+      const res = await fetch(`/api/hrm/attendance/${row.id}`);
+      const json = await readJson(res);
+      const detail = (res.ok ? json.row : row) as Record<string, unknown>;
+      if (mode === "view") {
+        setViewAtt({ ...row, ...detail });
+      } else {
+        setEditForm({
+          employeeId: detail.employeeId ? String(detail.employeeId) : "",
+          date: String(detail.date ?? today),
+          status: String(detail.status ?? "Present"),
+          officeTimeIn: String(detail.officeTimeIn ?? "09:00"),
+          officeTimeOut: String(detail.officeTimeOut ?? "17:00"),
+          checkIn: String(detail.checkIn ?? ""),
+          checkOut: String(detail.checkOut ?? ""),
+          lateMinutes: String(detail.lateMinutes ?? 0),
+          mode: String(detail.mode ?? "office"),
+          remarks: String(detail.remarks ?? ""),
+        });
+        setEditAtt({ ...row, ...detail });
+      }
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setLoadingAtt(false);
+    }
+  };
+
+  const updateAtt = useMutation({
+    mutationFn: async () => {
+      if (!editAtt) return null;
+      const res = await fetch(`/api/hrm/attendance/${editAtt.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...editForm, lateMinutes: Number(editForm.lateMinutes) || 0 }),
+      });
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Failed to update attendance");
+      return json;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["list"] });
+      setEditAtt(null);
+      toast("Attendance updated");
+    },
+    onError: (err) => toast((err as Error).message, "error"),
+  });
+
+  const attIndex = viewAtt ? rows.findIndex((row) => row.id === viewAtt.id) : -1;
+  const attPrev = attIndex > 0 ? rows[attIndex - 1] : null;
+  const attNext =
+    attIndex >= 0 && attIndex < rows.length - 1 ? rows[attIndex + 1] : null;
+
+  const printAttendance = (row: Record<string, unknown>, paper: "A4" | "A5") =>
+    printReport({
+      paper,
+      title: "Attendance Record",
+      subtitle: `${String(row.employeeName ?? "")} · ${String(row.date ?? "")}`,
+      meta: [
+        { label: "Employee", value: String(row.employeeName ?? "-") },
+        { label: "Employee code", value: String(row.employeeCode ?? "-") },
+        { label: "Date", value: String(row.date ?? "") },
+        { label: "Status", value: String(row.status ?? "") },
+      ],
+      columns: [
+        { key: "field", label: "Field" },
+        { key: "value", label: "Detail" },
+      ],
+      rows: [
+        { field: "Office shift", value: `${String(row.officeTimeIn ?? "")} – ${String(row.officeTimeOut ?? "")}` },
+        { field: "Check in", value: String(row.checkIn || "-") },
+        { field: "Check out", value: String(row.checkOut || "-") },
+        { field: "Late minutes", value: String(row.lateMinutes ?? 0) },
+        { field: "Mode", value: String(row.mode ?? "") },
+        { field: "Remarks", value: String(row.remarks || "-") },
+      ],
+      signatures: ["Employee signature", "Supervisor", "HR / Admin"],
+    });
+
   return (
     <ErpShell
       title="Attendance & Remote Work"
@@ -283,7 +382,21 @@ export default function AttendancePage() {
                             {String(r.status)}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <button
+                            onClick={() => void openAtt(r, "view")}
+                            title="View"
+                            className="p-1.5 text-slate-600 hover:bg-slate-100 rounded"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => void openAtt(r, "edit")}
+                            title="Edit"
+                            className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             onClick={async () => {
                               await fetch(`/api/hrm/attendance/${r.id}`, { method: "DELETE" });
@@ -535,6 +648,209 @@ export default function AttendancePage() {
           toast("Bulk attendance imported");
         }}
       />
+      <RecordViewDialog
+        open={Boolean(viewAtt)}
+        title="Attendance record"
+        subtitle={
+          viewAtt
+            ? `${String(viewAtt.employeeName ?? "")} · ${String(viewAtt.date ?? "")}`
+            : ""
+        }
+        badge={
+          viewAtt ? (
+            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-[10px] font-bold uppercase text-slate-700">
+              {String(viewAtt.status ?? "")}
+            </span>
+          ) : null
+        }
+        fields={
+          viewAtt
+            ? [
+                { label: "Employee", value: String(viewAtt.employeeName ?? "-") },
+                { label: "Employee code", value: String(viewAtt.employeeCode ?? "-") },
+                { label: "Date", value: String(viewAtt.date ?? "") },
+                { label: "Status", value: String(viewAtt.status ?? "") },
+                {
+                  label: "Office shift",
+                  value: `${String(viewAtt.officeTimeIn ?? "")} – ${String(
+                    viewAtt.officeTimeOut ?? ""
+                  )}`,
+                },
+                { label: "Check in", value: String(viewAtt.checkIn || "-") },
+                { label: "Check out", value: String(viewAtt.checkOut || "-") },
+                { label: "Late minutes", value: String(viewAtt.lateMinutes ?? 0) },
+                { label: "Mode", value: String(viewAtt.mode ?? "") },
+                { label: "Remarks", value: String(viewAtt.remarks || "-") },
+              ]
+            : []
+        }
+        position={attIndex >= 0 ? `${attIndex + 1} of ${rows.length}` : undefined}
+        onClose={() => setViewAtt(null)}
+        onPrev={attPrev ? () => void openAtt(attPrev, "view") : undefined}
+        onNext={attNext ? () => void openAtt(attNext, "view") : undefined}
+        onEdit={
+          viewAtt
+            ? () => {
+                const row = viewAtt;
+                setViewAtt(null);
+                void openAtt(row, "edit");
+              }
+            : undefined
+        }
+        onPrint={viewAtt ? (paper) => printAttendance(viewAtt, paper) : undefined}
+      />
+
+      {editAtt && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              updateAtt.mutate();
+            }}
+            className="entry-form bg-white rounded-2xl max-w-lg w-full max-h-[92vh] flex flex-col shadow-xl"
+          >
+            <div className="px-5 py-3 border-b flex items-center justify-between">
+              <h3 className="font-bold text-slate-900">
+                Edit attendance · {String(editAtt.employeeName ?? "")}
+              </h3>
+              <button type="button" onClick={() => setEditAtt(null)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 overflow-y-auto">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Employee
+                </label>
+                <LookupSelect
+                  entity="employees"
+                  value={editForm.employeeId}
+                  onChange={(value) => setEditForm({ ...editForm, employeeId: value })}
+                  placeholder="Select employee..."
+                  emptyLabel="Clear employee"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Date</label>
+                  <input
+                    type="date"
+                    value={editForm.date}
+                    onChange={(e) => setEditForm({ ...editForm, date: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Status
+                  </label>
+                  <select
+                    value={editForm.status}
+                    onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
+                  >
+                    {["Present", "Absent", "Leave", "Late", "Half-Day"].map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Office in
+                  </label>
+                  <input
+                    value={editForm.officeTimeIn}
+                    onChange={(e) => setEditForm({ ...editForm, officeTimeIn: e.target.value })}
+                    placeholder="09:00"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Office out
+                  </label>
+                  <input
+                    value={editForm.officeTimeOut}
+                    onChange={(e) => setEditForm({ ...editForm, officeTimeOut: e.target.value })}
+                    placeholder="17:00"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Check in
+                  </label>
+                  <input
+                    value={editForm.checkIn}
+                    onChange={(e) => setEditForm({ ...editForm, checkIn: e.target.value })}
+                    placeholder="09:05"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Check out
+                  </label>
+                  <input
+                    value={editForm.checkOut}
+                    onChange={(e) => setEditForm({ ...editForm, checkOut: e.target.value })}
+                    placeholder="17:10"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Late minutes
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editForm.lateMinutes}
+                    onChange={(e) => setEditForm({ ...editForm, lateMinutes: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Mode</label>
+                  <select
+                    value={editForm.mode}
+                    onChange={(e) => setEditForm({ ...editForm, mode: e.target.value })}
+                  >
+                    <option value="office">Office</option>
+                    <option value="remote">Remote</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Remarks
+                </label>
+                <textarea
+                  rows={2}
+                  value={editForm.remarks}
+                  onChange={(e) => setEditForm({ ...editForm, remarks: e.target.value })}
+                />
+              </div>
+            </div>
+            <div className="px-5 py-3 border-t flex justify-end gap-2 bg-slate-50 rounded-b-2xl">
+              <button
+                type="button"
+                onClick={() => setEditAtt(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={updateAtt.isPending || loadingAtt}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-800 text-white text-xs font-bold disabled:opacity-60"
+              >
+                {updateAtt.isPending ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                Save changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </ErpShell>
   );
 }

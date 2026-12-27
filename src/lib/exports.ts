@@ -346,6 +346,112 @@ export function printA4(
   );
 }
 
+/**
+ * Generic statement / report printer used by the ledgers, HRM reports and the
+ * payroll sheets.
+ *
+ * Supports A4 & A5, portrait or landscape, an optional key/value meta block,
+ * per-column alignment, a totals row, a footer note and the usual signature
+ * strip — so every report in the ERP prints consistently.
+ */
+export interface PrintReportColumn {
+  key: string;
+  label: string;
+  align?: "left" | "right" | "center";
+}
+
+export interface PrintReportOptions {
+  title: string;
+  subtitle?: string;
+  meta?: Array<{ label: string; value: string }>;
+  columns: PrintReportColumn[];
+  rows: Array<Record<string, string | number | null | undefined>>;
+  totals?: Record<string, string | number | null | undefined>;
+  footerNote?: string;
+  signatures?: string[];
+  paper?: PrintPaper;
+  orientation?: "portrait" | "landscape";
+}
+
+export function printReport(options: PrintReportOptions): void {
+  const paper = options.paper ?? "A4";
+  const orientation = options.orientation ?? (paper === "A5" ? "portrait" : "portrait");
+
+  const alignClass = (align?: string) =>
+    align === "right" ? ' class="num"' : align === "center" ? ' class="center"' : "";
+
+  const th = options.columns
+    .map((column) => `<th${alignClass(column.align)}>${escapeHtml(column.label)}</th>`)
+    .join("");
+
+  const trs = options.rows
+    .map(
+      (row) =>
+        `<tr>${options.columns
+          .map((column) => `<td${alignClass(column.align)}>${escapeHtml(row[column.key] ?? "")}</td>`)
+          .join("")}</tr>`
+    )
+    .join("");
+
+  const totalsRow = options.totals
+    ? `<tr class="total-row">${options.columns
+        .map(
+          (column) =>
+            `<td${alignClass(column.align)}><strong>${escapeHtml(
+              options.totals?.[column.key] ?? ""
+            )}</strong></td>`
+        )
+        .join("")}</tr>`
+    : "";
+
+  const meta = options.meta?.length
+    ? `<div class="box"><div class="grid">${options.meta
+        .map(
+          (item) =>
+            `<div class="kv"><span class="k">${escapeHtml(item.label)}</span><span>${escapeHtml(
+              item.value
+            )}</span></div>`
+        )
+        .join("")}</div></div>`
+    : "";
+
+  const signatures = (options.signatures ?? ["Prepared by", "Checked by", "Approved by"])
+    .map((label) => `<div class="sig">${escapeHtml(label)}</div>`)
+    .join("");
+
+  const html = `
+    <div class="header">
+      <div>
+        <div class="brand">Shauoor Welfare Society</div>
+        <div class="sub">${escapeHtml(options.title)}</div>
+        ${options.subtitle ? `<div class="sub">${escapeHtml(options.subtitle)}</div>` : ""}
+      </div>
+      <div class="sub">
+        Printed: ${escapeHtml(new Date().toLocaleString())}<br />
+        Paper: ${paper} ${orientation}
+      </div>
+    </div>
+    ${meta}
+    <table>
+      <thead><tr>${th}</tr></thead>
+      <tbody>${trs || `<tr><td colspan="${options.columns.length}" class="center">No records</td></tr>`}</tbody>
+      ${totalsRow ? `<tfoot>${totalsRow}</tfoot>` : ""}
+    </table>
+    ${options.footerNote ? `<p class="note">${escapeHtml(options.footerNote)}</p>` : ""}
+    <div class="sigs">${signatures}</div>
+  `;
+
+  openPrintWindow(
+    html,
+    pageCssFor(paper, orientation),
+    `${paper === "A5" ? PAPER_A5_CSS : ""}
+     .center { text-align: center; }
+     tfoot .total-row td { border-top: 2px solid #065f46; background: #ecfdf5; font-size: 11px; }
+     .note { font-size: 10px; color: #475569; margin-top: 10px; }
+    `
+  );
+}
+
 export function printThermal(
   title: string,
   lines: Array<{ label: string; value: string }>,

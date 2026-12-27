@@ -9,7 +9,7 @@ import ImportModal from "@/components/ImportModal";
 import { useToast } from "@/components/Providers";
 import { useListQuery } from "@/hooks/use-list-query";
 import { GEO_TEMPLATES, type GeoTarget } from "@/lib/geo-templates";
-import { Plus, Trash2, Upload } from "lucide-react";
+import { Plus, Trash2, Upload, Eye, Pencil, X, Check, Loader2 } from "lucide-react";
 import { readJson } from "@/lib/http";
 
 const TABS = [
@@ -54,6 +54,11 @@ export default function SetupLocationsPage() {
   const [tab, setTab] = useState<TabKey>("costCenters");
   const [form, setForm] = useState<Record<string, string>>({});
   const [importOpen, setImportOpen] = useState(false);
+  /** Row opened in the edit dialog (null = closed). */
+  const [editRow, setEditRow] = useState<Record<string, unknown> | null>(null);
+  /** Row opened in the read-only view dialog. */
+  const [viewRow, setViewRow] = useState<Record<string, unknown> | null>(null);
+  const [editForm, setEditForm] = useState<Record<string, string>>({});
 
   const currentTab = TABS.find((entry) => entry.key === tab) ?? TABS[0];
 
@@ -97,6 +102,31 @@ export default function SetupLocationsPage() {
     onError: (e) => toast((e as Error).message, "error"),
   });
 
+  const updateMut = useMutation({
+    mutationFn: async (payload: { id: number; values: Record<string, string> }) => {
+      const url =
+        tab === "areas"
+          ? `${currentTab.endpoint}?id=${payload.id}`
+          : `${currentTab.endpoint}/${payload.id}`;
+      const res = await fetch(url, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload.values),
+      });
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Update failed");
+      return json;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["list"] });
+      qc.invalidateQueries({ queryKey: ["lookup"] });
+      qc.invalidateQueries({ queryKey: ["lookup-one"] });
+      setEditRow(null);
+      toast(`${currentTab.label} updated`);
+    },
+    onError: (e) => toast((e as Error).message, "error"),
+  });
+
   const deleteMut = useMutation({
     mutationFn: async (id: number) => {
       const url = currentTab.deleteViaQuery
@@ -117,6 +147,63 @@ export default function SetupLocationsPage() {
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
+
+  /** Opens the edit dialog pre-filled from a list row. */
+  const openEdit = (row: Record<string, unknown>) => {
+    const values: Record<string, string> = {};
+    for (const [key, value] of Object.entries(row)) {
+      if (value === null || value === undefined) continue;
+      if (typeof value === "string" || typeof value === "number") {
+        values[key] = String(value);
+      }
+    }
+    setEditForm(values);
+    setEditRow(row);
+  };
+
+  /** Human-readable fields for the view dialog (ids are resolved to names). */
+  const viewFields = (row: Record<string, unknown>) => {
+    const base: Array<{ label: string; value: string }> = [
+      { label: "ID", value: String(row.id ?? "") },
+      { label: "Name", value: String(row.name ?? "") },
+    ];
+
+    if (tab === "countries") {
+      base.push(
+        { label: "ISO Code", value: String(row.isoCode ?? "-") },
+        { label: "Phone Code", value: String(row.phoneCode ?? "-") }
+      );
+    }
+    if (tab === "provinces") {
+      base.push({ label: "Country", value: DETAIL_COLUMN.provinces(row) });
+    }
+    if (tab === "districts") {
+      base.push({ label: "Province", value: DETAIL_COLUMN.districts(row) });
+    }
+    if (tab === "cities") {
+      base.push({ label: "District", value: DETAIL_COLUMN.cities(row) });
+    }
+    if (tab === "areas") {
+      base.push({ label: "City", value: DETAIL_COLUMN.areas(row) });
+    }
+    if (tab === "costCenters") {
+      base.push(
+        { label: "Code", value: String(row.code ?? "-") },
+        { label: "Description", value: String(row.description ?? "-") }
+      );
+    }
+    if (tab === "companies") {
+      base.push(
+        { label: "Tagline", value: String(row.tagline ?? "-") },
+        { label: "Registration No", value: String(row.regNo ?? "-") },
+        { label: "NTN", value: String(row.ntn ?? "-") },
+        { label: "City", value: String(row.city ?? "-") },
+        { label: "Phone", value: String(row.phone ?? "-") },
+        { label: "Email", value: String(row.email ?? "-") }
+      );
+    }
+    return base;
+  };
 
   return (
     <ErpShell
@@ -351,7 +438,21 @@ export default function SetupLocationsPage() {
                       <td className="px-4 py-2.5 text-slate-600">
                         {DETAIL_COLUMN[tab](row)}
                       </td>
-                      <td className="px-4 py-2.5 text-right">
+                      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                        <button
+                          onClick={() => setViewRow(row)}
+                          title="View"
+                          className="p-1.5 text-slate-600 hover:bg-slate-100 rounded"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => openEdit(row)}
+                          title="Edit"
+                          className="p-1.5 text-emerald-700 hover:bg-emerald-50 rounded"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           onClick={() => {
                             if (
@@ -390,6 +491,259 @@ export default function SetupLocationsPage() {
           </div>
         </div>
       </div>
+
+      {/* ------------------------------ edit ------------------------------ */}
+      {editRow && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              updateMut.mutate({ id: Number(editRow.id), values: editForm });
+            }}
+            className="entry-form bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full max-h-[90vh] flex flex-col"
+          >
+            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Edit {currentTab.label.replace(/s$/, "")}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  #{String(editRow.id)} · {String(editRow.name ?? "")}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditRow(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 overflow-y-auto">
+              {tab === "provinces" && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Country *
+                  </label>
+                  <LookupSelect
+                    entity="countries"
+                    required
+                    value={editForm.countryId || ""}
+                    onChange={(value) => setEditForm({ ...editForm, countryId: value })}
+                    placeholder="Select country..."
+                    emptyLabel="Clear country"
+                  />
+                </div>
+              )}
+              {tab === "districts" && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Province *
+                  </label>
+                  <LookupSelect
+                    entity="provinces"
+                    required
+                    value={editForm.provinceId || ""}
+                    onChange={(value) => setEditForm({ ...editForm, provinceId: value })}
+                    placeholder="Select province..."
+                    emptyLabel="Clear province"
+                  />
+                </div>
+              )}
+              {tab === "cities" && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    District *
+                  </label>
+                  <LookupSelect
+                    entity="districts"
+                    required
+                    value={editForm.districtId || ""}
+                    onChange={(value) => setEditForm({ ...editForm, districtId: value })}
+                    placeholder="Select district..."
+                    emptyLabel="Clear district"
+                  />
+                </div>
+              )}
+              {tab === "areas" && (
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    City *
+                  </label>
+                  <LookupSelect
+                    entity="cities"
+                    required
+                    value={editForm.cityId || ""}
+                    onChange={(value) => setEditForm({ ...editForm, cityId: value })}
+                    placeholder="Select city..."
+                    emptyLabel="Clear city"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Name *
+                </label>
+                <input
+                  required
+                  value={editForm.name || ""}
+                  onChange={(event) => setEditForm({ ...editForm, name: event.target.value })}
+                />
+              </div>
+
+              {tab === "costCenters" && (
+                <>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Code
+                    </label>
+                    <input
+                      value={editForm.code || ""}
+                      onChange={(event) => setEditForm({ ...editForm, code: event.target.value })}
+                      placeholder="CC-EDU"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Description
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={editForm.description || ""}
+                      onChange={(event) =>
+                        setEditForm({ ...editForm, description: event.target.value })
+                      }
+                    />
+                  </div>
+                </>
+              )}
+
+              {tab === "countries" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      ISO code
+                    </label>
+                    <input
+                      value={editForm.isoCode || ""}
+                      onChange={(event) =>
+                        setEditForm({ ...editForm, isoCode: event.target.value })
+                      }
+                      placeholder="PK"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                      Phone code
+                    </label>
+                    <input
+                      value={editForm.phoneCode || ""}
+                      onChange={(event) =>
+                        setEditForm({ ...editForm, phoneCode: event.target.value })
+                      }
+                      placeholder="+92"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {tab === "companies" && (
+                <>
+                  {[
+                    { key: "tagline", label: "Tagline" },
+                    { key: "regNo", label: "Registration No" },
+                    { key: "ntn", label: "NTN" },
+                    { key: "city", label: "City" },
+                    { key: "address", label: "Address" },
+                    { key: "phone", label: "Phone" },
+                    { key: "email", label: "Email" },
+                  ].map((field) => (
+                    <div key={field.key}>
+                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                        {field.label}
+                      </label>
+                      <input
+                        value={editForm[field.key] || ""}
+                        onChange={(event) =>
+                          setEditForm({ ...editForm, [field.key]: event.target.value })
+                        }
+                      />
+                    </div>
+                  ))}
+                </>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2 bg-slate-50 rounded-b-2xl">
+              <button
+                type="button"
+                onClick={() => setEditRow(null)}
+                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={updateMut.isPending}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-800 text-white text-xs font-bold disabled:opacity-60"
+              >
+                {updateMut.isPending ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
+                Save changes
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ------------------------------ view ------------------------------ */}
+      {viewRow && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-lg w-full max-h-[85vh] flex flex-col">
+            <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {String(viewRow.name ?? "")}
+                </h3>
+                <p className="text-xs text-slate-500">{currentTab.label}</p>
+              </div>
+              <button
+                onClick={() => setViewRow(null)}
+                className="p-1.5 rounded-lg hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto">
+              <dl className="divide-y divide-slate-100 text-xs">
+                {viewFields(viewRow).map((field) => (
+                  <div key={field.label} className="grid grid-cols-3 gap-2 py-2">
+                    <dt className="text-slate-500 font-semibold">{field.label}</dt>
+                    <dd className="col-span-2 text-slate-800 break-words">{field.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+            <div className="px-5 py-3 border-t border-slate-200 flex justify-end gap-2 bg-slate-50 rounded-b-2xl">
+              <button
+                onClick={() => {
+                  const row = viewRow;
+                  setViewRow(null);
+                  if (row) openEdit(row);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-800 text-white text-xs font-bold"
+              >
+                <Pencil className="w-3.5 h-3.5" /> Edit
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {isGeoTab(tab) && (
         <ImportModal

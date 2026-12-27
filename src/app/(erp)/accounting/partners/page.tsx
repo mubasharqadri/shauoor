@@ -4,8 +4,8 @@ import React, { useState } from "react";
 import ErpShell from "@/components/ErpShell";
 import Pagination from "@/components/Pagination";
 import { useListQuery, type ListResponse } from "@/hooks/use-list-query";
-import { formatNum } from "@/lib/exports";
-import { CheckCircle2, ChevronDown, ChevronRight, Search } from "lucide-react";
+import { formatNum, printReport } from "@/lib/exports";
+import { CheckCircle2, ChevronDown, ChevronRight, Printer, Search } from "lucide-react";
 
 interface PartnerRow {
   id: number;
@@ -60,6 +60,92 @@ export default function PartnerLedgerPage() {
     pageSize: 50,
   });
 
+  /** Full partner list (page) printed on A4/A5. */
+  const printPartnerList = (paper: "A4" | "A5") => {
+    if (!response) return;
+    printReport({
+      paper,
+      title: "Partner Subledger",
+      subtitle: `${TABS.find((entry) => entry.key === tab)?.label ?? ""} · ${
+        response.controlAccount
+      }`,
+      meta: [
+        { label: "Control balance", value: formatNum(response.controlBalance) },
+        { label: "Subledger total", value: formatNum(response.subledgerTotal) },
+        {
+          label: "Reconciliation",
+          value: response.reconciled ? "Matched" : `Difference ${formatNum(response.difference)}`,
+        },
+      ],
+      columns: [
+        { key: "name", label: "Partner" },
+        { key: "subtitle", label: "Details" },
+        { key: "debit", label: "Total debit", align: "right" },
+        { key: "credit", label: "Total credit", align: "right" },
+        { key: "balance", label: "Balance", align: "right" },
+      ],
+      rows: rows.map((partner) => ({
+        name: partner.name,
+        subtitle: partner.subtitle || "",
+        debit: formatNum(partner.totalDebit),
+        credit: formatNum(partner.totalCredit),
+        balance: formatNum(partner.balance),
+      })),
+      totals: {
+        name: "Total",
+        debit: formatNum(rows.reduce((sum, row) => sum + Number(row.totalDebit || 0), 0)),
+        credit: formatNum(rows.reduce((sum, row) => sum + Number(row.totalCredit || 0), 0)),
+        balance: formatNum(rows.reduce((sum, row) => sum + Number(row.balance || 0), 0)),
+      },
+      footerNote: "Amounts are taken from posted vouchers; cancelled vouchers are excluded.",
+    });
+  };
+
+  /** Detailed statement of one partner — every voucher line with a running balance. */
+  const printPartnerDetail = (partner: PartnerRow, paper: "A4" | "A5") => {
+    let running = 0;
+    const statement = partner.transactions.map((txn) => {
+      running += Number(txn.debit || 0) - Number(txn.credit || 0);
+      return {
+        voucherNo: txn.voucherNo,
+        voucherDate: txn.voucherDate,
+        narration: txn.narration,
+        debit: Number(txn.debit || 0) ? formatNum(txn.debit) : "",
+        credit: Number(txn.credit || 0) ? formatNum(txn.credit) : "",
+        balance: formatNum(running),
+      };
+    });
+
+    printReport({
+      paper,
+      title: "Partner Ledger Statement",
+      subtitle: `${partner.name}${partner.subtitle ? ` · ${partner.subtitle}` : ""}`,
+      meta: [
+        { label: "Partner class", value: TABS.find((entry) => entry.key === tab)?.label ?? "-" },
+        { label: "Control account", value: response?.controlAccount ?? "-" },
+        { label: "Total debit", value: formatNum(partner.totalDebit) },
+        { label: "Total credit", value: formatNum(partner.totalCredit) },
+        { label: "Closing balance", value: formatNum(partner.balance) },
+      ],
+      columns: [
+        { key: "voucherNo", label: "Voucher" },
+        { key: "voucherDate", label: "Date" },
+        { key: "narration", label: "Narration" },
+        { key: "debit", label: "Debit", align: "right" },
+        { key: "credit", label: "Credit", align: "right" },
+        { key: "balance", label: "Balance", align: "right" },
+      ],
+      rows: statement,
+      totals: {
+        narration: "Closing balance",
+        debit: formatNum(partner.totalDebit),
+        credit: formatNum(partner.totalCredit),
+        balance: formatNum(partner.balance),
+      },
+      footerNote: "Latest transactions for this partner, in voucher date order.",
+    });
+  };
+
   return (
     <ErpShell
       title="Partner Subledger & Control Reconciliation"
@@ -85,7 +171,20 @@ export default function PartnerLedgerPage() {
             ))}
           </div>
 
-          <div className="relative w-full sm:w-72">
+          <div className="flex items-center gap-2">
+            <button
+              onClick={() => printPartnerList("A4")}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-indigo-200 bg-white text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+            >
+              <Printer className="w-3.5 h-3.5" /> List A4
+            </button>
+            <button
+              onClick={() => printPartnerList("A5")}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-indigo-200 bg-white text-xs font-semibold text-indigo-700 hover:bg-indigo-50"
+            >
+              <Printer className="w-3.5 h-3.5" /> List A5
+            </button>
+            <div className="relative w-full sm:w-72">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -94,6 +193,7 @@ export default function PartnerLedgerPage() {
               placeholder="Search partner name, code or NTN..."
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm focus:border-emerald-700 focus:outline-none"
             />
+            </div>
           </div>
         </div>
 
@@ -194,6 +294,29 @@ export default function PartnerLedgerPage() {
                           {expanded[partner.id] && (
                             <tr>
                               <td colSpan={5} className="bg-slate-50 px-8 py-3">
+                                <div className="flex items-center justify-end gap-2 pb-2">
+                                  <span className="text-[10px] font-semibold uppercase text-slate-500">
+                                    Print statement
+                                  </span>
+                                  <button
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      printPartnerDetail(partner, "A4");
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-bold text-indigo-700"
+                                  >
+                                    <Printer className="w-3 h-3" /> A4
+                                  </button>
+                                  <button
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      printPartnerDetail(partner, "A5");
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[11px] font-bold text-indigo-700"
+                                  >
+                                    <Printer className="w-3 h-3" /> A5
+                                  </button>
+                                </div>
                                 {partner.transactions.length === 0 ? (
                                   <div className="text-[11px] text-slate-500">
                                     No ledger transactions recorded.

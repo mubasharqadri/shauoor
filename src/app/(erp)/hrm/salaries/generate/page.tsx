@@ -15,6 +15,10 @@ interface PreviewLine {
   code: string;
   fullName: string;
   department: string;
+  designation?: string;
+  paymentMode?: string;
+  bankName?: string;
+  bankAccountNo?: string;
   basicSalary: number;
   allowances: number;
   otherDeductions: number;
@@ -147,6 +151,8 @@ export default function GeneratePayrollPage() {
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
                   <tr>
                     <th className="px-3 py-3">Employee</th>
+                    <th className="px-3 py-3">Payment Mode</th>
+                    <th className="px-3 py-3">Bank / Account No.</th>
                     <th className="px-3 py-3">Basic</th>
                     <th className="px-3 py-3">Allowances</th>
                     <th className="px-3 py-3">Tax (FY 24-25)</th>
@@ -161,6 +167,37 @@ export default function GeneratePayrollPage() {
                     <tr key={l.employeeId}>
                       <td className="px-3 py-2.5 font-semibold">
                         {l.fullName} ({l.code})
+                        <div className="text-[10px] text-slate-500">{l.department}</div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <select
+                          value={l.paymentMode ?? "cash"}
+                          onChange={(e) => updateLine(idx, { paymentMode: e.target.value })}
+                          className="border rounded px-2 py-1 text-xs bg-white"
+                        >
+                          <option value="cash">Cash</option>
+                          <option value="bank">Bank</option>
+                        </select>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex gap-1">
+                          <input
+                            type="text"
+                            value={l.bankName ?? ""}
+                            onChange={(e) => updateLine(idx, { bankName: e.target.value })}
+                            placeholder="Bank name"
+                            disabled={(l.paymentMode ?? "cash") !== "bank"}
+                            className="w-32 border rounded px-2 py-1 text-xs disabled:bg-slate-50"
+                          />
+                          <input
+                            type="text"
+                            value={l.bankAccountNo ?? ""}
+                            onChange={(e) => updateLine(idx, { bankAccountNo: e.target.value })}
+                            placeholder="Account / IBAN"
+                            disabled={(l.paymentMode ?? "cash") !== "bank"}
+                            className="w-36 border rounded px-2 py-1 text-xs font-mono disabled:bg-slate-50"
+                          />
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 font-mono">{formatNum(l.basicSalary)}</td>
                       <td className="px-3 py-2.5">

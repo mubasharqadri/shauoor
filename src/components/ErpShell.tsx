@@ -24,6 +24,7 @@ import {
   FileSpreadsheet,
   PieChart,
   Scale,
+  Layers,
   Compass,
   Newspaper,
   Image as ImageIcon,
@@ -99,6 +100,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Chart of Accounts", href: "/accounting/accounts", module: "accounts", icon: BookOpen },
       { label: "Double-Entry Vouchers", href: "/accounting/vouchers", module: "vouchers", icon: FileSpreadsheet },
+      { label: "General Ledger", href: "/accounting/general-ledger", module: "accounting_reports", icon: Layers },
       { label: "Financial Statements", href: "/accounting/reports", module: "accounting_reports", icon: Scale },
       { label: "Analytical Distribution", href: "/accounting/analytical", module: "analytical", icon: PieChart },
       { label: "Partner Ledger", href: "/accounting/partners", module: "partners", icon: Users },

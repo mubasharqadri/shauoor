@@ -77,6 +77,11 @@ export async function GET(req: NextRequest) {
               advanceDeduction: salarySlips.advanceDeduction,
               grossSalary: salarySlips.grossSalary,
               netSalary: salarySlips.netSalary,
+              paymentMode: salarySlips.paymentMode,
+              bankName: salarySlips.bankName,
+              bankAccountNo: salarySlips.bankAccountNo,
+              remarks: salarySlips.remarks,
+              designation: employees.designation,
               status: salarySlips.status,
             })
             .from(salarySlips)

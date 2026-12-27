@@ -3,8 +3,42 @@ import { db } from "@/db";
 import { employeeAdvances, employees } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { createVoucher, findAccountByCode } from "@/lib/posting";
-import { logAudit } from "@/lib/audit";
+import { logAudit, diffRows } from "@/lib/audit";
 import { eq } from "drizzle-orm";
+
+/** One advance with its employee, for the view / edit dialog. */
+export async function GET(
+  _req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireAccess("advances", "view");
+  if ("error" in auth) return auth.error;
+
+  const { id } = await context.params;
+  const [row] = await db
+    .select({
+      id: employeeAdvances.id,
+      employeeId: employeeAdvances.employeeId,
+      employeeName: employees.fullName,
+      designation: employees.designation,
+      advanceType: employeeAdvances.advanceType,
+      monthKey: employeeAdvances.monthKey,
+      amount: employeeAdvances.amount,
+      reason: employeeAdvances.reason,
+      status: employeeAdvances.status,
+      approvedBy: employeeAdvances.approvedBy,
+      approvedAt: employeeAdvances.approvedAt,
+      voucherNo: employeeAdvances.voucherNo,
+      createdAt: employeeAdvances.createdAt,
+    })
+    .from(employeeAdvances)
+    .leftJoin(employees, eq(employeeAdvances.employeeId, employees.id))
+    .where(eq(employeeAdvances.id, Number(id)))
+    .limit(1);
+
+  if (!row) return NextResponse.json({ error: "Advance not found" }, { status: 404 });
+  return NextResponse.json({ row });
+}
 
 export async function PATCH(
   req: NextRequest,
@@ -15,7 +49,8 @@ export async function PATCH(
 
   const { id } = await context.params;
   const numId = Number(id);
-  const { action } = await req.json();
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  const action = String(body.action ?? "");
 
   const [adv] = await db
     .select()
@@ -87,6 +122,49 @@ export async function PATCH(
     });
 
     return NextResponse.json({ row: updated });
+  }
+
+  /* ------------------------------- full edit ------------------------------- */
+  if (action === "edit" || body.amount !== undefined || body.monthKey !== undefined) {
+    if (adv.status === "Approved" && adv.voucherId) {
+      return NextResponse.json(
+        {
+          error:
+            "This advance is already approved and posted to the ledger. Change its status first, then edit the amount.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const [edited] = await db
+      .update(employeeAdvances)
+      .set({
+        employeeId: body.employeeId ? Number(body.employeeId) : adv.employeeId,
+        advanceType:
+          body.advanceType === undefined ? adv.advanceType : String(body.advanceType),
+        monthKey: body.monthKey === undefined ? adv.monthKey : String(body.monthKey),
+        amount:
+          body.amount === undefined ? adv.amount : Number(body.amount || 0).toFixed(2),
+        reason: body.reason === undefined ? adv.reason : String(body.reason ?? ""),
+        status: body.status === undefined ? adv.status : String(body.status),
+      })
+      .where(eq(employeeAdvances.id, numId))
+      .returning();
+
+    await logAudit({
+      userId: auth.user.userId,
+      userName: auth.user.fullName,
+      module: "advances",
+      action: "edit",
+      recordId: String(numId),
+      summary: `Edited staff advance #${numId}`,
+      changes: diffRows(
+        adv as unknown as Record<string, unknown>,
+        edited as unknown as Record<string, unknown>
+      ),
+    });
+
+    return NextResponse.json({ row: edited });
   }
 
   const [updated] = await db

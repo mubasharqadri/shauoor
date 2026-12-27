@@ -390,17 +390,20 @@ export default function VouchersPage() {
   const nextVoucher =
     savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null;
 
-  const printSavedVoucher = (voucher: SavedVoucher) =>
-    printVoucherA4({
-      voucherNo: voucher.voucherNo,
-      voucherType: voucher.voucherType,
-      voucherDate: voucher.voucherDate,
-      narration: voucher.narration,
-      totalDebit: voucher.totalDebit,
-      totalCredit: voucher.totalCredit,
-      status: voucher.status,
-      lines: voucher.lines,
-    });
+  const printSavedVoucher = (voucher: SavedVoucher, paper: "A4" | "A5" = "A4") =>
+    printVoucherA4(
+      {
+        voucherNo: voucher.voucherNo,
+        voucherType: voucher.voucherType,
+        voucherDate: voucher.voucherDate,
+        narration: voucher.narration,
+        totalDebit: voucher.totalDebit,
+        totalCredit: voucher.totalCredit,
+        status: voucher.status,
+        lines: voucher.lines,
+      },
+      { paper }
+    );
 
   const pdfSavedVoucher = (voucher: SavedVoucher) =>
     exportPDF(
@@ -544,35 +547,18 @@ export default function VouchersPage() {
                             <Copy className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={() =>
-                              printVoucherA4({
-                                voucherNo: v.voucherNo,
-                                voucherType: v.voucherType,
-                                voucherDate: v.voucherDate,
-                                narration: v.narration,
-                                totalDebit: Number(v.totalDebit),
-                                totalCredit: Number(v.totalCredit),
-                                status: v.status,
-                                lines: (v.lines || []).map((l) => ({
-                                  accountCode: l.accountCode,
-                                  accountName: l.accountName,
-                                  debit: Number(l.debit),
-                                  credit: Number(l.credit),
-                                  narration: l.narration,
-                                  partnerName: l.partnerName,
-                                  analyticalText:
-                                    l.analytical && l.analytical.length > 0
-                                      ? l.analytical
-                                          .map((a) => `${a.costCenterName} (${a.percentage}%)`)
-                                          .join(", ")
-                                      : l.costCenterName || "",
-                                })),
-                              })
-                            }
+                            onClick={() => printSavedVoucher(toSavedVoucher(v), "A4")}
                             title="Print A4"
                             className="p-1.5 rounded-lg text-indigo-700 hover:bg-indigo-50"
                           >
                             <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => printSavedVoucher(toSavedVoucher(v), "A5")}
+                            title="Print A5"
+                            className="px-1.5 py-1 rounded-lg text-indigo-700 hover:bg-indigo-50 text-[10px] font-bold border border-indigo-200"
+                          >
+                            A5
                           </button>
                           {v.status === "posted" && (
                             <button
@@ -662,7 +648,7 @@ export default function VouchersPage() {
               e.preventDefault();
               postMut.mutate();
             }}
-            className="entry-form bg-white rounded-2xl max-w-6xl w-full max-h-[92vh] flex flex-col shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-[97vw] xl:max-w-7xl w-full h-[94vh] max-h-[94vh] flex flex-col shadow-xl"
           >
             <div className="px-5 py-3 border-b border-slate-200 flex justify-between items-center gap-3">
               <div>

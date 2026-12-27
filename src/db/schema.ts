@@ -611,6 +611,11 @@ export const employees = pgTable(
     currentAddress: text("current_address").default(""),
     permanentAddress: text("permanent_address").default(""),
     photoUrl: text("photo_url").default(""),
+    paymentMode: text("payment_mode").default("cash").notNull(), // cash | bank
+    bankName: text("bank_name").default(""),
+    bankBranch: text("bank_branch").default(""),
+    bankAccountTitle: text("bank_account_title").default(""),
+    bankAccountNo: text("bank_account_no").default(""),
     resignHistory: jsonb("resign_history").$type<Array<Record<string, string>>>().default([]),
     qualifications: jsonb("qualifications").$type<Array<Record<string, string>>>().default([]),
     experience: jsonb("experience").$type<Array<Record<string, string>>>().default([]),
@@ -751,6 +756,10 @@ export const salarySlips = pgTable(
     advanceDeduction: numeric("advance_deduction", { precision: 12, scale: 2 }).default("0").notNull(),
     grossSalary: numeric("gross_salary", { precision: 12, scale: 2 }).default("0").notNull(),
     netSalary: numeric("net_salary", { precision: 12, scale: 2 }).default("0").notNull(),
+    paymentMode: text("payment_mode").default("cash").notNull(), // cash | bank
+    bankName: text("bank_name").default(""),
+    bankAccountNo: text("bank_account_no").default(""),
+    remarks: text("remarks").default(""),
     status: text("status").default("Paid").notNull(),
   },
   (t) => [

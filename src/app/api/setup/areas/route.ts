@@ -102,6 +102,57 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ row: created }, { status: 201 });
 }
 
+/** Renames an area or moves it to another city. */
+export async function PATCH(req: NextRequest) {
+  const auth = await requireAccess("setup", "edit");
+  if ("error" in auth) return auth.error;
+
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  const id = Number(body.id ?? new URL(req.url).searchParams.get("id"));
+  if (!id) {
+    return NextResponse.json({ error: "Area id is required." }, { status: 400 });
+  }
+
+  const [existing] = await db.select().from(areas).where(eq(areas.id, id)).limit(1);
+  if (!existing) {
+    return NextResponse.json({ error: "Area not found" }, { status: 404 });
+  }
+
+  const name = body.name !== undefined ? String(body.name).trim() : existing.name;
+  const cityId = body.cityId ? Number(body.cityId) : existing.cityId;
+  if (!name) {
+    return NextResponse.json({ error: "Area name is required." }, { status: 400 });
+  }
+
+  try {
+    const [updated] = await db
+      .update(areas)
+      .set({ name, cityId })
+      .where(eq(areas.id, id))
+      .returning();
+
+    await logAudit({
+      userId: auth.user.userId,
+      userName: auth.user.fullName,
+      module: "setup",
+      action: "edit",
+      recordId: String(id),
+      summary: `Updated Area: ${updated.name}`,
+      changes: diffRows(
+        existing as unknown as Record<string, unknown>,
+        updated as unknown as Record<string, unknown>
+      ),
+    });
+
+    return NextResponse.json({ row: updated });
+  } catch (err) {
+    return NextResponse.json(
+      { error: toUserMessage(err, "Failed to update the area.") },
+      { status: 400 }
+    );
+  }
+}
+
 export async function DELETE(req: NextRequest) {
   const auth = await requireAccess("setup", "delete");
   if ("error" in auth) return auth.error;

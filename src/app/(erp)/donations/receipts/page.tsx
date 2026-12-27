@@ -32,6 +32,8 @@ import {
   Receipt as ReceiptIcon,
   AlertTriangle,
   Loader2,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import { readJson } from "@/lib/http";
 
@@ -352,6 +354,12 @@ export default function DonationReceiptsPage() {
     `Receipt No: ${r.receiptNo}\nDate: ${r.receiptDate}\n` +
     `Fund: ${r.fundName || "General Welfare"}\n\n` +
     `Shauoor Welfare Society`;
+
+  /* View-dialog navigation: previous / next receipt within the current page. */
+  const viewIndex = viewReceipt ? rows.findIndex((row) => row.id === viewReceipt.id) : -1;
+  const viewPrevious = viewIndex > 0 ? rows[viewIndex - 1] : null;
+  const viewNext =
+    viewIndex >= 0 && viewIndex < rows.length - 1 ? rows[viewIndex + 1] : null;
 
   const exportCols = [
     { key: "receiptNo", label: "Receipt No" },
@@ -929,6 +937,37 @@ export default function DonationReceiptsPage() {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-lg border border-slate-200 overflow-hidden">
+                  <button
+                    onClick={() => viewPrevious && setViewReceipt(viewPrevious)}
+                    disabled={!viewPrevious}
+                    title="Previous receipt"
+                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-2 text-[10px] font-semibold text-slate-500">
+                    {viewIndex >= 0 ? `${viewIndex + 1} / ${rows.length}` : "-"}
+                  </span>
+                  <button
+                    onClick={() => viewNext && setViewReceipt(viewNext)}
+                    disabled={!viewNext}
+                    title="Next receipt"
+                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+                <button
+                  onClick={() => {
+                    const target = viewReceipt;
+                    setViewReceipt(null);
+                    if (target) void openEdit(target);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-200 bg-white text-emerald-800 text-xs font-semibold"
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </button>
                 <ShareActions
                   phone={viewReceipt.donorPhone}
                   email={viewReceipt.donorEmail}
