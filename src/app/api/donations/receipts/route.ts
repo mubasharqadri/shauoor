@@ -10,12 +10,13 @@ import {
 } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
+import type { PostingTx } from "@/lib/posting";
 import {
-  createVoucher,
-  findAccountByCode,
-  splitByMonth,
-  type PostingTx,
-} from "@/lib/posting";
+  buildReceiptDistributions,
+  normalizeReceiptLines,
+  postReceiptVoucher,
+  resolveDonorsByReference,
+} from "@/lib/receipts";
 import { asc, count, eq, inArray, like, sql } from "drizzle-orm";
 import {
   buildListResult,
@@ -215,12 +216,238 @@ export async function GET(req: NextRequest) {
   }
 }
 
+/**
+ * Creates one receipt (header + lines + monthly distribution) and then posts its
+ * CRV/BRV voucher. The voucher step is deliberately outside the receipt
+ * transaction: a posting problem must never throw away a donation that was
+ * already received — the response carries a readable `warning` instead.
+ */
+async function createReceipt(input: {
+  donor: { id: number; name: string; donorType: string };
+  receiptNo?: string;
+  receiptDate: string;
+  donationDate: string;
+  voucherType: string;
+  costCenterId: number | null;
+  instrumentNo: string;
+  instrumentDate: string;
+  remarks: string;
+  restrictFund: boolean;
+  lines: Record<string, unknown>[];
+  createdBy: string;
+}) {
+  const headerNo = input.receiptNo || "";
+  const vType = input.voucherType === "CRV" ? "CRV" : "BRV";
+
+  const { created, totalAmount } = await db.transaction(async (tx) => {
+    const number = headerNo || (await generateNextReceiptNo(tx as PostingTx));
+
+    const [header] = await tx
+      .insert(donationReceipts)
+      .values({
+        receiptNo: number,
+        receiptDate: input.receiptDate,
+        donationDate: input.donationDate,
+        donorId: input.donor.id,
+        restrictFund: input.restrictFund,
+        costCenterId: input.costCenterId,
+        instrumentNo: input.instrumentNo,
+        instrumentDate: input.instrumentDate,
+        voucherType: vType,
+        voucherId: null,
+        voucherNo: "",
+        totalAmount: "0.00",
+        remarks: input.remarks,
+        status: "active",
+        createdBy: input.createdBy,
+      })
+      .returning();
+
+    const normalized = normalizeReceiptLines(
+      input.lines,
+      input.receiptDate,
+      input.costCenterId
+    );
+
+    const insertedLines = await tx
+      .insert(donationReceiptLines)
+      .values(
+        normalized.map((line) => ({
+          receiptId: header.id,
+          serialNo: line.serialNo,
+          doneeId: line.doneeId,
+          category: line.category,
+          costCenterId: line.costCenterId,
+          amount: line.amount.toFixed(2),
+          fromDate: line.fromDate,
+          toDate: line.toDate,
+          remarks: line.remarks,
+        }))
+      )
+      .returning({ id: donationReceiptLines.id });
+
+    const distributions = buildReceiptDistributions({
+      receiptId: header.id,
+      donorId: input.donor.id,
+      costCenterId: input.costCenterId,
+      lines: normalized,
+      lineIds: insertedLines.map((row) => row.id),
+    });
+
+    if (distributions.length > 0) {
+      await tx.insert(donationDistributions).values(distributions);
+    }
+
+    const total = normalized.reduce((sum, line) => sum + line.amount, 0);
+
+    const [updatedHeader] = await tx
+      .update(donationReceipts)
+      .set({ totalAmount: total.toFixed(2) })
+      .where(eq(donationReceipts.id, header.id))
+      .returning();
+
+    return { created: updatedHeader, totalAmount: total };
+  });
+
+  const { voucher, warning } = await postReceiptVoucher({
+    receiptNo: created.receiptNo,
+    receiptDate: created.receiptDate,
+    donationDate: created.donationDate,
+    voucherType: vType,
+    donorId: input.donor.id,
+    donorName: input.donor.name,
+    donorType: input.donor.donorType,
+    totalAmount,
+    costCenterId: input.costCenterId,
+    createdBy: input.createdBy,
+  });
+
+  if (voucher) {
+    await db
+      .update(donationReceipts)
+      .set({ voucherId: voucher.id, voucherNo: voucher.voucherNo })
+      .where(eq(donationReceipts.id, created.id));
+    created.voucherId = voucher.id;
+    created.voucherNo = voucher.voucherNo;
+  }
+
+  return { row: created, totalAmount, warning, voucherNo: voucher?.voucherNo || "" };
+}
+
 export async function POST(req: NextRequest) {
   const auth = await requireAccess("receipts", "create");
   if ("error" in auth) return auth.error;
 
   try {
     const body = await req.json();
+
+    /* ------------------------------------------------------------------ *
+     * CSV import: one row per receipt detail line. Rows that share a
+     * receipt number (or, when blank, a donor + receipt date) are merged into
+     * a single receipt. Donors can be referenced by membership no, CNIC or id.
+     * ------------------------------------------------------------------ */
+    if (Array.isArray(body.importRows)) {
+      const importAuth = await requireAccess("receipts", "import");
+      if ("error" in importAuth) return importAuth.error;
+
+      const rows = body.importRows as Record<string, unknown>[];
+      if (rows.length === 0) {
+        return NextResponse.json({ error: "No rows found in the uploaded file." }, { status: 400 });
+      }
+
+      const resolveDonor = await resolveDonorsByReference(
+        rows.map((row) => ({
+          donorId: row.donorId,
+          membershipNo: row.membershipNo ?? row.membership,
+          cnic: row.cnic,
+        }))
+      );
+
+      const groups = new Map<string, { donor: ReturnType<typeof resolveDonor>; rows: Record<string, unknown>[] }>();
+      const unresolved: string[] = [];
+
+      for (const row of rows) {
+        const donor = resolveDonor({
+          donorId: row.donorId,
+          membershipNo: row.membershipNo ?? row.membership,
+          cnic: row.cnic,
+        });
+        if (!donor) {
+          const ref = String(row.membershipNo ?? row.donorId ?? row.cnic ?? "?");
+          if (!unresolved.includes(ref)) unresolved.push(ref);
+          continue;
+        }
+        const receiptDate = String(row.receiptDate || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
+        const key = String(row.receiptNo || "").trim() || `${donor.id}|${receiptDate}`;
+        const group = groups.get(key) ?? { donor, rows: [] };
+        group.rows.push(row);
+        groups.set(key, group);
+      }
+
+      if (groups.size === 0) {
+        return NextResponse.json(
+          {
+            error: `None of the donors in the file could be matched. Check the membership numbers${
+              unresolved.length ? `: ${unresolved.slice(0, 5).join(", ")}` : "."
+            }`,
+          },
+          { status: 400 }
+        );
+      }
+
+      const createdIds: number[] = [];
+      const warnings: string[] = [];
+
+      for (const [key, group] of groups.entries()) {
+        const first = group.rows[0];
+        const receiptDate = String(first.receiptDate || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
+        const result = await createReceipt({
+          donor: group.donor!,
+          receiptNo: String(first.receiptNo || "").trim() || undefined,
+          receiptDate,
+          donationDate: String(first.donationDate || "").slice(0, 10) || receiptDate,
+          voucherType: String(first.voucherType || "BRV"),
+          costCenterId: first.costCenterId ? Number(first.costCenterId) : null,
+          instrumentNo: String(first.instrumentNo || ""),
+          instrumentDate: String(first.instrumentDate || ""),
+          remarks: String(first.remarks || `Imported receipt ${key}`),
+          restrictFund: first.restrictFund === undefined ? true : Boolean(first.restrictFund),
+          lines: group.rows.map((row) => ({
+            doneeId: row.doneeId,
+            category: row.category,
+            costCenterId: row.costCenterId,
+            amount: row.amount,
+            fromDate: row.fromDate,
+            toDate: row.toDate,
+            remarks: row.remarks,
+          })),
+          createdBy: importAuth.user.fullName,
+        });
+        createdIds.push(result.row.id);
+        if (result.warning) warnings.push(`${result.row.receiptNo}: ${result.warning}`);
+      }
+
+      await logAudit({
+        userId: importAuth.user.userId,
+        userName: importAuth.user.fullName,
+        module: "receipts",
+        action: "import",
+        recordId: `bulk:${createdIds.length}`,
+        summary: `Imported ${createdIds.length} donation receipt(s) from CSV`,
+      });
+
+      return NextResponse.json(
+        {
+          rows: createdIds.map((id) => ({ id })),
+          count: createdIds.length,
+          unresolved,
+          warning: warnings.join(" "),
+        },
+        { status: 201 }
+      );
+    }
+
+    /* --------------------------- single receipt ------------------------- */
     const donorId = Number(body.donorId);
     if (!donorId) {
       return NextResponse.json({ error: "Please select a donor." }, { status: 400 });
@@ -249,137 +476,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const vType = body.voucherType === "CRV" ? "CRV" : "BRV";
     const receiptDate = body.receiptDate || new Date().toISOString().slice(0, 10);
-    const donationDate = body.donationDate || receiptDate;
-    const costCenterId = body.costCenterId ? Number(body.costCenterId) : null;
-
-    // Cash/bank and income accounts are resolved once, before the transaction.
-    const cashAcc = await findAccountByCode(vType === "CRV" ? "1000" : "1010");
-    const incAcc = await findAccountByCode(donor.donorType === "Zakat" ? "4010" : "4000");
-
-    const { created, postedVoucher, receiptNo } = await db.transaction(async (tx) => {
-      const number = body.receiptNo || (await generateNextReceiptNo(tx));
-
-      // Auto post the double-entry voucher (Dr Cash/Bank, Cr Donation Income)
-      const voucher =
-        cashAcc && incAcc
-          ? await createVoucher(
-              {
-                voucherType: vType,
-                voucherDate: receiptDate,
-                narration: `Donation receipt ${number} from ${donor.name}`,
-                sourceModule: "receipts",
-                createdBy: auth.user.fullName,
-                lines: [
-                  {
-                    accountId: cashAcc.id,
-                    debit: totalAmount,
-                    credit: 0,
-                    narration: `Receipt ${number} (${vType})`,
-                    costCenterId,
-                  },
-                  {
-                    accountId: incAcc.id,
-                    debit: 0,
-                    credit: totalAmount,
-                    narration: `Donation from ${donor.name}`,
-                    partnerType: "donor",
-                    partnerId: donor.id,
-                    partnerName: donor.name,
-                    costCenterId,
-                  },
-                ],
-              },
-              tx
-            )
-          : null;
-
-      const [header] = await tx
-        .insert(donationReceipts)
-        .values({
-          receiptNo: number,
-          receiptDate,
-          donationDate,
-          donorId,
-          restrictFund: Boolean(body.restrictFund),
-          costCenterId,
-          instrumentNo: body.instrumentNo || "",
-          instrumentDate: body.instrumentDate || "",
-          voucherType: vType,
-          voucherId: voucher?.id ?? null,
-          voucherNo: voucher?.voucherNo || "",
-          totalAmount: totalAmount.toFixed(2),
-          remarks: body.remarks || "",
-          status: "active",
-          createdBy: auth.user.fullName,
-        })
-        .returning();
-
-      // All detail lines in one statement.
-      const insertedLines = await tx
-        .insert(donationReceiptLines)
-        .values(
-          inputLines.map((line: Record<string, unknown>, index: number) => {
-            const fromDate = String(line.fromDate || receiptDate);
-            const toDate = String(line.toDate || fromDate);
-            return {
-              receiptId: header.id,
-              serialNo: index + 1,
-              doneeId: line.doneeId ? Number(line.doneeId) : null,
-              category: String(line.category || "General Relief"),
-              costCenterId: line.costCenterId ? Number(line.costCenterId) : costCenterId,
-              amount: Number(line.amount || 0).toFixed(2),
-              fromDate,
-              toDate,
-              remarks: String(line.remarks || ""),
-            };
-          })
-        )
-        .returning({ id: donationReceiptLines.id });
-
-      // Monthly distribution schedule, built in memory and written in one batch.
-      const distributionRows: Array<{
-        receiptId: number;
-        receiptLineId: number;
-        donorId: number;
-        doneeId: number | null;
-        costCenterId: number | null;
-        monthKey: string;
-        monthLabel: string;
-        amount: string;
-        disbursedAmount: string;
-      }> = [];
-
-      inputLines.forEach((line: Record<string, unknown>, index: number) => {
-        const lineId = insertedLines[index]?.id;
-        if (!lineId) return;
-        const lineAmount = Number(line.amount || 0);
-        const fromDate = String(line.fromDate || receiptDate);
-        const toDate = String(line.toDate || fromDate);
-        const lineCostCenter = line.costCenterId ? Number(line.costCenterId) : costCenterId;
-        const doneeId = line.doneeId ? Number(line.doneeId) : null;
-
-        for (const split of splitByMonth(lineAmount, fromDate, toDate)) {
-          distributionRows.push({
-            receiptId: header.id,
-            receiptLineId: lineId,
-            donorId,
-            doneeId,
-            costCenterId: lineCostCenter,
-            monthKey: split.monthKey,
-            monthLabel: split.monthLabel,
-            amount: split.amount.toFixed(2),
-            disbursedAmount: "0.00",
-          });
-        }
-      });
-
-      if (distributionRows.length > 0) {
-        await tx.insert(donationDistributions).values(distributionRows);
-      }
-
-      return { created: header, postedVoucher: voucher, receiptNo: number };
+    const result = await createReceipt({
+      donor: { id: donor.id, name: donor.name, donorType: donor.donorType },
+      receiptNo: body.receiptNo ? String(body.receiptNo) : undefined,
+      receiptDate,
+      donationDate: body.donationDate || receiptDate,
+      voucherType: String(body.voucherType || "BRV"),
+      costCenterId: body.costCenterId ? Number(body.costCenterId) : null,
+      instrumentNo: String(body.instrumentNo || ""),
+      instrumentDate: String(body.instrumentDate || ""),
+      remarks: String(body.remarks || ""),
+      restrictFund: Boolean(body.restrictFund),
+      lines: inputLines,
+      createdBy: auth.user.fullName,
     });
 
     await logAudit({
@@ -387,14 +497,17 @@ export async function POST(req: NextRequest) {
       userName: auth.user.fullName,
       module: "receipts",
       action: "create",
-      recordId: String(created.id),
-      summary: `Created Donation Receipt ${receiptNo} (${totalAmount}) & posted ${
-        postedVoucher?.voucherNo || ""
+      recordId: String(result.row.id),
+      summary: `Created Donation Receipt ${result.row.receiptNo} (${totalAmount}) & posted ${
+        result.voucherNo || "no voucher"
       }`,
-      changes: diffRows(null, created as unknown as Record<string, unknown>),
+      changes: diffRows(null, result.row as unknown as Record<string, unknown>),
     });
 
-    return NextResponse.json({ row: created }, { status: 201 });
+    return NextResponse.json(
+      { row: result.row, warning: result.warning },
+      { status: 201 }
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to create receipt";

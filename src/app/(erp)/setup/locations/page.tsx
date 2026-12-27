@@ -5,9 +5,10 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
 import Pagination from "@/components/Pagination";
 import LookupSelect from "@/components/LookupSelect";
+import ImportModal from "@/components/ImportModal";
 import { useToast } from "@/components/Providers";
 import { useListQuery } from "@/hooks/use-list-query";
-import { Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2, Upload } from "lucide-react";
 import { readJson } from "@/lib/http";
 
 const TABS = [
@@ -27,6 +28,36 @@ const TABS = [
 
 type TabKey = (typeof TABS)[number]["key"];
 
+/**
+ * CSV columns per geography tab. The parent may be given by name or id, so a
+ * plain `Punjab, Pakistan` sheet imports without looking up numeric ids.
+ */
+const IMPORT_SETUP: Partial<
+  Record<TabKey, { columns: Array<{ key: string; label: string }>; sample: Record<string, unknown> }>
+> = {
+  provinces: {
+    columns: [
+      { key: "name", label: "Province Name" },
+      { key: "country", label: "Country (name / ISO code / id)" },
+    ],
+    sample: { name: "Punjab", country: "Pakistan" },
+  },
+  districts: {
+    columns: [
+      { key: "name", label: "District Name" },
+      { key: "province", label: "Province (name / id)" },
+    ],
+    sample: { name: "Lahore", province: "Punjab" },
+  },
+  areas: {
+    columns: [
+      { key: "name", label: "Area Name" },
+      { key: "city", label: "City (name / id)" },
+    ],
+    sample: { name: "Johar Town", city: "Lahore" },
+  },
+};
+
 const DETAIL_COLUMN: Record<TabKey, (row: Record<string, unknown>) => string> = {
   companies: (row) => String(row.regNo || row.tagline || row.city || "-"),
   countries: (row) => `${String(row.isoCode || "-")} · ${String(row.phoneCode || "-")}`,
@@ -42,6 +73,7 @@ export default function SetupLocationsPage() {
   const qc = useQueryClient();
   const [tab, setTab] = useState<TabKey>("costCenters");
   const [form, setForm] = useState<Record<string, string>>({});
+  const [importOpen, setImportOpen] = useState(false);
 
   const currentTab = TABS.find((entry) => entry.key === tab) ?? TABS[0];
 
@@ -270,13 +302,24 @@ export default function SetupLocationsPage() {
               <span className="text-xs font-semibold text-slate-600">
                 {total.toLocaleString()} {currentTab.label.toLowerCase()} record(s)
               </span>
-              <input
-                type="text"
-                value={searchInput}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder={`Search ${currentTab.label.toLowerCase()}...`}
-                className="h-9 w-56 rounded-lg border border-slate-300 px-3 text-sm"
-              />
+              <div className="flex items-center gap-2">
+                {IMPORT_SETUP[tab] && (
+                  <button
+                    type="button"
+                    onClick={() => setImportOpen(true)}
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    <Upload className="w-3.5 h-3.5" /> Import CSV
+                  </button>
+                )}
+                <input
+                  type="text"
+                  value={searchInput}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder={`Search ${currentTab.label.toLowerCase()}...`}
+                  className="h-9 w-56 rounded-lg border border-slate-300 px-3 text-sm"
+                />
+              </div>
             </div>
 
             <table className="w-full text-xs text-left">
@@ -357,6 +400,33 @@ export default function SetupLocationsPage() {
           </div>
         </div>
       </div>
+
+      {IMPORT_SETUP[tab] && (
+        <ImportModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          title={currentTab.label}
+          templateColumns={IMPORT_SETUP[tab]!.columns}
+          sampleRow={IMPORT_SETUP[tab]!.sample}
+          onUpload={async (importRows) => {
+            const res = await fetch(currentTab.endpoint, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ importRows }),
+            });
+            const json = await readJson(res);
+            if (!res.ok) throw new Error(json.error || "Import failed");
+            qc.invalidateQueries({ queryKey: ["list"] });
+            qc.invalidateQueries({ queryKey: ["lookup"] });
+            qc.invalidateQueries({ queryKey: ["lookup-one"] });
+            toast(
+              `Imported ${json.count} ${currentTab.label.toLowerCase()}` +
+                (json.skipped ? ` · ${json.skipped} skipped` : "") +
+                (json.failed?.length ? ` · first issue: ${json.failed[0].reason}` : "")
+            );
+          }}
+        />
+      )}
     </ErpShell>
   );
 }

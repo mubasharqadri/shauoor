@@ -25,6 +25,7 @@ import {
   Check,
   Pencil,
   PieChart,
+  Copy,
 } from "lucide-react";
 import { readJson } from "@/lib/http";
 
@@ -110,14 +111,22 @@ interface SavedVoucher {
 }
 
 interface VoucherLineRow {
+  accountId?: number;
   accountCode: string;
   accountName: string;
   debit: string;
   credit: string;
   narration: string;
+  partnerType?: string;
+  partnerId?: number | null;
   partnerName?: string;
+  costCenterId?: number | null;
   costCenterName?: string;
-  analytical?: Array<{ costCenterName: string; percentage: string }>;
+  analytical?: Array<{
+    costCenterId?: number;
+    costCenterName: string;
+    percentage: string;
+  }>;
 }
 
 interface VoucherListRow {
@@ -296,6 +305,52 @@ export default function VouchersPage() {
     setLines([blankLine(), blankLine()]);
     setSavedVoucher(null);
     setWizardStep(2);
+  };
+
+  /**
+   * Copies an existing voucher of any type (JV, SY, BV, CRV, BPV…).
+   * Every line column is carried over — account, debit/credit, narration,
+   * partner, cost center and the analytical split — only the voucher number is
+   * new, because the server generates the next number for the type on save.
+   */
+  const copyVoucher = async (row: VoucherListRow) => {
+    try {
+      const res = await fetch(`/api/accounting/vouchers/${row.id}`);
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Could not load the voucher to copy");
+      const detail = json.row as VoucherListRow & {
+        lines: Array<VoucherLineRow & { partnerType?: string; partnerId?: number | null }>;
+      };
+
+      setVoucherType(detail.voucherType);
+      setVoucherDate(new Date().toISOString().slice(0, 10));
+      setNarration(detail.narration || "");
+      setLines(
+        keepFirstTwo(
+          (detail.lines || []).map((line) => ({
+            accountId: String(line.accountId ?? ""),
+            debit: String(Number(line.debit || 0) || ""),
+            credit: String(Number(line.credit || 0) || ""),
+            narration: line.narration || "",
+            partnerType: line.partnerType || "",
+            partnerId: line.partnerId ? String(line.partnerId) : "",
+            partnerName: line.partnerName || "",
+            costCenterId: line.costCenterId ? String(line.costCenterId) : "",
+            analytical: (line.analytical || [])
+              .filter((entry) => entry.costCenterId)
+              .map((entry) => ({
+                costCenterId: String(entry.costCenterId),
+                percentage: String(entry.percentage),
+              })),
+          }))
+        )
+      );
+      setSavedVoucher(null);
+      setWizardStep(2);
+      toast(`Copied ${detail.voucherNo} — saving will assign the next ${detail.voucherType} number`);
+    } catch (err) {
+      toast((err as Error).message, "error");
+    }
   };
 
   const closeWizard = () => {
@@ -479,6 +534,13 @@ export default function VouchersPage() {
                             className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50"
                           >
                             <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => copyVoucher(v)}
+                            title="Copy this voucher (new number, same lines)"
+                            className="p-1.5 rounded-lg text-slate-700 hover:bg-slate-100"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() =>
