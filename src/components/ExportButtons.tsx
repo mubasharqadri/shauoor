@@ -14,8 +14,10 @@ import {
   exportPDF,
   downloadCSV,
   printA4,
+  printReport,
   printThermal,
   type ExportColumn,
+  type PrintReportOptions,
 } from "@/lib/exports";
 import { useToast } from "./Providers";
 import { buildExportColumns, useTableColumns } from "@/hooks/use-table-columns";
@@ -28,6 +30,8 @@ export default function ExportButtons({
   rows,
   fetchRows,
   thermalBuilder,
+  printBuilder,
+  appendSchemaColumns = true,
   showOrientationToggle = true,
 }: {
   title: string;
@@ -53,6 +57,20 @@ export default function ExportButtons({
     lines: Array<{ label: string; value: string }>;
     footer?: string;
   };
+  /**
+   * Custom print layout (branded header, meta block, totals, signatures…).
+   * Falls back to the plain A4 table printer when omitted.
+   */
+  printBuilder?: (
+    data: Record<string, unknown>[],
+    columns: ExportColumn[],
+    orientation: "portrait" | "landscape"
+  ) => PrintReportOptions;
+  /**
+   * When `false`, only the `columns` prop is exported — used by pages that show
+   * a curated, document-ready list instead of every table column.
+   */
+  appendSchemaColumns?: boolean;
   showOrientationToggle?: boolean;
 }) {
   const { toast } = useToast();
@@ -72,11 +90,13 @@ export default function ExportButtons({
    * remaining table column, then any extra scalar fields present in the data.
    */
   const buildColumns = (data: Record<string, unknown>[]): ExportColumn[] =>
-    buildExportColumns(
-      schema.columns,
-      columns,
-      data.length > 0 ? data : ((rows ?? []) as Record<string, unknown>[])
-    );
+    appendSchemaColumns
+      ? buildExportColumns(
+          schema.columns,
+          columns,
+          data.length > 0 ? data : ((rows ?? []) as Record<string, unknown>[])
+        )
+      : columns;
 
   const run = async (label: string, action: (data: Record<string, unknown>[]) => void | Promise<void>) => {
     if (table && schema.isLoading) {
@@ -153,7 +173,14 @@ export default function ExportButtons({
         type="button"
         disabled={busy}
         onClick={() =>
-          run("Print", (data) => printA4(title, buildColumns(data), data, orientation))
+          run("Print", (data) => {
+            const columnsForPrint = buildColumns(data);
+            if (printBuilder) {
+              printReport(printBuilder(data, columnsForPrint, orientation));
+              return;
+            }
+            printA4(title, columnsForPrint, data, orientation);
+          })
         }
         className={`${buttonClass} hover:bg-slate-100`}
       >

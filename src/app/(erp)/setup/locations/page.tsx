@@ -6,11 +6,13 @@ import ErpShell from "@/components/ErpShell";
 import Pagination from "@/components/Pagination";
 import LookupSelect from "@/components/LookupSelect";
 import ImportModal from "@/components/ImportModal";
+import ExportButtons from "@/components/ExportButtons";
 import { useToast } from "@/components/Providers";
 import { useListQuery } from "@/hooks/use-list-query";
 import { GEO_TEMPLATES, type GeoTarget } from "@/lib/geo-templates";
 import { Plus, Trash2, Upload, Eye, Pencil, X, Check, Loader2 } from "lucide-react";
 import { readJson } from "@/lib/http";
+import { printReport, type ExportColumn, type PrintReportOptions } from "@/lib/exports";
 
 const TABS = [
   { key: "companies", label: "Companies", endpoint: "/api/setup/companies", deleteViaQuery: false },
@@ -46,6 +48,72 @@ const DETAIL_COLUMN: Record<TabKey, (row: Record<string, unknown>) => string> = 
     String(row.districtName || `District #${String(row.districtId ?? "-")}`),
   areas: (row) => String(row.cityName || `City #${String(row.cityId ?? "-")}`),
   costCenters: (row) => String(row.code || row.description || "-"),
+};
+
+/**
+ * Columns used for Excel / CSV / PDF / print of each tab.
+ *
+ * Parent ids are deliberately left out: the API resolves them to names
+ * (`countryName`, `provinceName`, …) so a printed or exported list reads like a
+ * document, not like a database dump.
+ */
+const EXPORT_COLUMNS: Record<TabKey, ExportColumn[]> = {
+  companies: [
+    { key: "id", label: "ID" },
+    { key: "name", label: "Organisation" },
+    { key: "tagline", label: "Tagline" },
+    { key: "regNo", label: "Registration No" },
+    { key: "ntn", label: "NTN" },
+    { key: "city", label: "City" },
+    { key: "country", label: "Country" },
+    { key: "phone", label: "Phone" },
+    { key: "email", label: "Email" },
+    { key: "address", label: "Address" },
+  ],
+  countries: [
+    { key: "id", label: "ID" },
+    { key: "name", label: "Country" },
+    { key: "isoCode", label: "ISO Code" },
+    { key: "phoneCode", label: "Phone Code" },
+  ],
+  provinces: [
+    { key: "id", label: "ID" },
+    { key: "name", label: "Province" },
+    { key: "countryName", label: "Country" },
+  ],
+  districts: [
+    { key: "id", label: "ID" },
+    { key: "name", label: "District" },
+    { key: "provinceName", label: "Province" },
+  ],
+  cities: [
+    { key: "id", label: "ID" },
+    { key: "name", label: "City" },
+    { key: "districtName", label: "District" },
+  ],
+  areas: [
+    { key: "id", label: "ID" },
+    { key: "name", label: "Area" },
+    { key: "cityName", label: "City" },
+  ],
+  costCenters: [
+    { key: "id", label: "ID" },
+    { key: "code", label: "Code" },
+    { key: "name", label: "Cost Center / Fund" },
+    { key: "description", label: "Description" },
+    { key: "active", label: "Active" },
+  ],
+};
+
+/** Document titles used on printed / PDF output. */
+const EXPORT_TITLES: Record<TabKey, string> = {
+  companies: "Organisation Profile",
+  countries: "Countries",
+  provinces: "Provinces",
+  districts: "Districts",
+  cities: "Cities",
+  areas: "Areas",
+  costCenters: "Cost Centers / Funds",
 };
 
 export default function SetupLocationsPage() {
@@ -213,10 +281,71 @@ export default function SetupLocationsPage() {
     return base;
   };
 
+  /**
+   * Every matching record (not just the current page) for Excel / CSV / PDF /
+   * print, honouring the active tab and the search box.
+   */
+  const fetchAllRows = async (): Promise<Record<string, unknown>[]> => {
+    const params = new URLSearchParams({ all: "1" });
+    if (searchInput.trim()) params.set("q", searchInput.trim());
+    const res = await fetch(`${currentTab.endpoint}?${params.toString()}`);
+    const json = await readJson(res);
+    if (!res.ok) throw new Error(json.error || `Could not load ${currentTab.label}.`);
+    return (json.rows ?? []) as Record<string, unknown>[];
+  };
+
+  const buildPrint = (
+    data: Record<string, unknown>[],
+    columns: ExportColumn[],
+    orientation: "portrait" | "landscape"
+  ): PrintReportOptions => ({
+    title: EXPORT_TITLES[tab],
+    subtitle:
+      "Shauoor Welfare Society · Organisation & Locations master data" +
+      (searchInput.trim() ? ` · filter: “${searchInput.trim()}”` : ""),
+    paper: "A4",
+    orientation,
+    meta: [
+      { label: "Register", value: EXPORT_TITLES[tab] },
+      { label: "Records", value: String(data.length) },
+      { label: "Printed", value: new Date().toLocaleString() },
+      { label: "Table", value: currentTab.label },
+    ],
+    columns: columns.map((column) => ({ key: column.key, label: column.label })),
+    rows: data.map((row) => {
+      const record: Record<string, string | number> = {};
+      for (const column of columns) {
+        const value = row[column.key];
+        record[column.key] =
+          typeof value === "boolean" ? (value ? "Yes" : "No") : String(value ?? "");
+      }
+      return record;
+    }),
+    footerNote:
+      "Master data maintained in Setup → Organisation & Locations. Parent geography is shown by name.",
+    signatures: ["Prepared by", "Verified by", "Approved by"],
+  });
+
   return (
     <ErpShell
       title="Setup & Configuration"
       subtitle="Manage Organization profile, Cost Centers & Cascading Geography (Country → Province → District → City → Area)"
+      actions={
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="hidden md:inline text-[11px] font-semibold text-slate-500">
+            {EXPORT_TITLES[tab]}
+          </span>
+          <ExportButtons
+            title={EXPORT_TITLES[tab]}
+            filename={`setup-${tab}`}
+            columns={EXPORT_COLUMNS[tab]}
+            rows={rows}
+            fetchRows={fetchAllRows}
+            printBuilder={buildPrint}
+            appendSchemaColumns={false}
+          />
+        </div>
+      }
     >
       <div className="space-y-4">
         <div className="flex flex-wrap gap-1 bg-white border border-slate-200 rounded-xl p-1">
