@@ -9,7 +9,7 @@ import {
 } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 
 export async function GET(
   _req: NextRequest,
@@ -35,7 +35,9 @@ export async function GET(
       credit: voucherLines.credit,
       narration: voucherLines.narration,
       partnerType: voucherLines.partnerType,
+      partnerId: voucherLines.partnerId,
       partnerName: voucherLines.partnerName,
+      costCenterId: voucherLines.costCenterId,
       costCenterName: costCenters.name,
     })
     .from(voucherLines)
@@ -43,15 +45,21 @@ export async function GET(
     .leftJoin(costCenters, eq(voucherLines.costCenterId, costCenters.id))
     .where(eq(voucherLines.voucherId, numId));
 
-  const analLines = await db
-    .select({
-      voucherLineId: voucherAnalyticalLines.voucherLineId,
-      costCenterName: costCenters.name,
-      percentage: voucherAnalyticalLines.percentage,
-      amount: voucherAnalyticalLines.amount,
-    })
-    .from(voucherAnalyticalLines)
-    .innerJoin(costCenters, eq(voucherAnalyticalLines.costCenterId, costCenters.id));
+  const lineIds = lines.map((line) => line.id);
+  const analLines =
+    lineIds.length > 0
+      ? await db
+          .select({
+            voucherLineId: voucherAnalyticalLines.voucherLineId,
+            costCenterId: voucherAnalyticalLines.costCenterId,
+            costCenterName: costCenters.name,
+            percentage: voucherAnalyticalLines.percentage,
+            amount: voucherAnalyticalLines.amount,
+          })
+          .from(voucherAnalyticalLines)
+          .innerJoin(costCenters, eq(voucherAnalyticalLines.costCenterId, costCenters.id))
+          .where(inArray(voucherAnalyticalLines.voucherLineId, lineIds))
+      : [];
 
   return NextResponse.json({
     row: {

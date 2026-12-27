@@ -1,12 +1,18 @@
 "use client";
 
-import React, { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import React, { useMemo, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
 import ExportButtons from "@/components/ExportButtons";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
+import ImportModal from "@/components/ImportModal";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
+import ShareActions from "@/components/ShareActions";
 import { useToast } from "@/components/Providers";
 import { formatNum, printDisbursementA4 } from "@/lib/exports";
+import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
   Search,
@@ -16,143 +22,314 @@ import {
   Printer,
   Trash2,
   X,
+  Eye,
+  Pencil,
+  Upload,
+  Loader2,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
+import { readJson } from "@/lib/http";
+
+interface DisbursementLineRow {
+  id: number;
+  receiptId: number | null;
+  receiptNo: string;
+  receiptDate: string;
+  donorId: number | null;
+  donorName: string;
+  donorPhone?: string;
+  donorEmail?: string;
+  donorMembershipNo?: string;
+  doneeId: number | null;
+  doneeName: string;
+  doneeCategory: string;
+  programName: string;
+  instrumentNo: string;
+  instrumentDate: string;
+  paidAmount: string;
+  remarks: string;
+}
 
 interface BatchRow {
   id: number;
   batchNo: string;
   title: string;
   batchDate: string;
+  costCenterId: number | null;
   programName: string;
   voucherType: string;
   voucherId: number | null;
   voucherNo: string;
   totalAmount: string;
+  notes: string;
   status: string;
   generatedBy: string;
   approvedBy: string;
   proceededBy: string;
-  lines: Array<{
-    id: number;
-    receiptNo: string;
-    donorName: string;
-    doneeName: string;
-    doneeCategory: string;
-    programName: string;
-    paidAmount: string;
-  }>;
+  lines: DisbursementLineRow[];
 }
+
+interface LineForm {
+  membershipNo: string;
+  donorId: string;
+  donorName: string;
+  receiptId: string;
+  receiptNo: string;
+  receiptDate: string;
+  doneeId: string;
+  doneeName: string;
+  doneeCategory: string;
+  programName: string;
+  paidAmount: string;
+  remarks: string;
+}
+
+interface BatchForm {
+  title: string;
+  batchDate: string;
+  costCenterId: string;
+  voucherType: string;
+  notes: string;
+  lines: LineForm[];
+}
+
+const blankLine = (): LineForm => ({
+  membershipNo: "",
+  donorId: "",
+  donorName: "",
+  receiptId: "",
+  receiptNo: "",
+  receiptDate: "",
+  doneeId: "",
+  doneeName: "",
+  doneeCategory: "",
+  programName: "",
+  paidAmount: "",
+  remarks: "",
+});
 
 export default function DisbursementsPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [search, setSearch] = useState("");
-  const [modalOpen, setModalOpen] = useState(false);
-  const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
 
   const today = new Date().toISOString().slice(0, 10);
-  const [form, setForm] = useState({
+
+  const blankForm = (): BatchForm => ({
     title: "",
     batchDate: today,
     costCenterId: "",
     voucherType: "CPV",
     notes: "",
-    lines: [
-      {
-        receiptId: "",
-        receiptNo: "",
-        receiptDate: "",
-        donorId: "",
-        donorName: "",
-        doneeId: "",
-        doneeName: "",
-        doneeCategory: "",
-        programName: "",
-        paidAmount: "",
-        remarks: "",
-      },
-    ],
+    lines: [blankLine()],
   });
 
-  const { data, isLoading } = useQuery<{ rows: BatchRow[] }>({
-    queryKey: ["disbursements", search],
-    queryFn: async () =>
-      (await fetch(`/api/donations/disbursements?q=${encodeURIComponent(search)}`)).json(),
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [form, setForm] = useState<BatchForm>(blankForm);
+  const [savedBatch, setSavedBatch] = useState<Record<string, unknown> | null>(null);
+  const [viewBatch, setViewBatch] = useState<BatchRow | null>(null);
+  const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [unresolved, setUnresolved] = useState<Array<{ reference: string; reason: string }>>([]);
+
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    searchInput,
+    setSearch,
+    setPage,
+    setPageSize,
+    fetchAllRows,
+    refresh,
+  } = useListQuery<BatchRow>({
+    url: "/api/donations/disbursements",
+    pageSize: 25,
   });
 
-  const { data: receiptsData } = useQuery<{
-    rows: Array<{
-      id: number;
-      receiptNo: string;
-      receiptDate: string;
-      donorId: number;
-      donorName: string;
-      fundName: string;
-      lines: Array<{ doneeId: number | null; doneeName: string; category: string }>;
-    }>;
-  }>({
-    queryKey: ["receipts-mini"],
-    queryFn: async () => (await fetch("/api/donations/receipts")).json(),
-  });
+  const refreshList = () => {
+    qc.invalidateQueries({ queryKey: ["list"] });
+    qc.invalidateQueries({ queryKey: ["disbursements"] });
+    qc.invalidateQueries({ queryKey: ["vouchers"] });
+  };
 
-  const { data: doneesData } = useQuery<{ rows: Array<{ id: number; name: string; category: string }> }>({
-    queryKey: ["donees-mini"],
-    queryFn: async () => (await fetch("/api/donations/donees")).json(),
-  });
-
-  const { data: locData } = useQuery<{ costCenters: Array<{ id: number; name: string }> }>({
-    queryKey: ["setup-locations"],
-    queryFn: async () => (await fetch("/api/setup/locations")).json(),
-  });
-
-  const createMutation = useMutation({
+  const saveMutation = useMutation({
     mutationFn: async () => {
-      const res = await fetch("/api/donations/disbursements", {
-        method: "POST",
+      const url = editingId
+        ? `/api/donations/disbursements/${editingId}`
+        : "/api/donations/disbursements";
+      const res = await fetch(url, {
+        method: editingId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(form),
+        body: JSON.stringify(editingId ? { action: "update", ...form } : form),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed to create batch");
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Failed to save batch");
       return json;
     },
     onSuccess: (json) => {
-      qc.invalidateQueries({ queryKey: ["disbursements"] });
-      toast(`Disbursement batch ${json.row.batchNo} created (Draft)`);
-      setModalOpen(false);
+      refreshList();
+      setSavedBatch((json?.row as Record<string, unknown>) ?? { ...form });
+      if (json?.row?.id) setEditingId(Number(json.row.id));
+      setUnresolved(Array.isArray(json?.unresolved) ? json.unresolved : []);
+      toast(
+        `${editingId ? "Batch updated" : `Batch ${json.row?.batchNo ?? ""} created`}${
+          json?.unresolved?.length ? ` · ${json.unresolved.length} unmatched reference(s)` : ""
+        }`
+      );
     },
     onError: (err) => toast((err as Error).message, "error"),
   });
 
   const actionMutation = useMutation({
-    mutationFn: async ({ id, action }: { id: number; action: "approve" | "pay" | "cancel" }) => {
+    mutationFn: async ({
+      id,
+      action,
+    }: {
+      id: number;
+      action: "approve" | "pay" | "cancel";
+    }) => {
       const res = await fetch(`/api/donations/disbursements/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Action failed");
       return json;
     },
     onSuccess: (_d, vars) => {
-      qc.invalidateQueries({ queryKey: ["disbursements"] });
-      toast(`Batch ${vars.action === "pay" ? "marked Paid & voucher posted!" : vars.action + "d"}`);
+      refreshList();
+      toast(
+        vars.action === "pay"
+          ? "Batch marked Paid — voucher posted"
+          : `Batch ${vars.action === "approve" ? "approved" : "cancelled"}`
+      );
     },
     onError: (err) => toast((err as Error).message, "error"),
   });
 
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => {
-      await fetch(`/api/donations/disbursements/${id}`, { method: "DELETE" });
+      const res = await fetch(`/api/donations/disbursements/${id}`, { method: "DELETE" });
+      if (!res.ok) throw new Error("Delete failed");
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["disbursements"] });
+      refreshList();
       toast("Batch deleted");
     },
+    onError: (err) => toast((err as Error).message, "error"),
   });
 
-  const rows = data?.rows || [];
+  const openCreate = () => {
+    setEditingId(null);
+    setSavedBatch(null);
+    setUnresolved([]);
+    setForm(blankForm());
+    setModalOpen(true);
+  };
+
+  /** Loads a batch with its lines so beneficiaries/references can be attached. */
+  const openEdit = async (row: BatchRow) => {
+    setEditingId(row.id);
+    setSavedBatch(null);
+    setUnresolved([]);
+    setModalOpen(true);
+    setLoadingDetail(true);
+    try {
+      const res = await fetch(`/api/donations/disbursements/${row.id}`);
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Could not load the batch");
+      const batch = json.row as BatchRow;
+      setForm({
+        title: batch.title,
+        batchDate: batch.batchDate,
+        costCenterId: batch.costCenterId ? String(batch.costCenterId) : "",
+        voucherType: batch.voucherType || "CPV",
+        notes: batch.notes || "",
+        lines:
+          batch.lines.length > 0
+            ? batch.lines.map((line) => ({
+                membershipNo: line.donorMembershipNo || "",
+                donorId: line.donorId ? String(line.donorId) : "",
+                donorName: line.donorName || "",
+                receiptId: line.receiptId ? String(line.receiptId) : "",
+                receiptNo: line.receiptNo || "",
+                receiptDate: line.receiptDate || "",
+                doneeId: line.doneeId ? String(line.doneeId) : "",
+                doneeName: line.doneeName || "",
+                doneeCategory: line.doneeCategory || "",
+                programName: line.programName || "",
+                paidAmount: String(line.paidAmount ?? ""),
+                remarks: line.remarks || "",
+              }))
+            : [blankLine()],
+      });
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const closeModal = () => {
+    setModalOpen(false);
+    setEditingId(null);
+    setSavedBatch(null);
+    setUnresolved([]);
+  };
+
+  const batchForPrint = (b: BatchRow, paper: "A4" | "A5" = "A4") =>
+    printDisbursementA4(
+      {
+        batchNo: b.batchNo,
+        title: b.title,
+        batchDate: b.batchDate,
+        programName: b.programName,
+        voucherNo: b.voucherNo,
+        status: b.status,
+        totalAmount: Number(b.totalAmount),
+        lines: (b.lines || []).map((l) => ({
+          receiptNo: l.receiptNo,
+          donorName: l.donorName,
+          doneeName: l.doneeName,
+          doneeCategory: l.doneeCategory,
+          programName: l.programName,
+          paidAmount: Number(l.paidAmount),
+        })),
+      },
+      { paper }
+    );
+
+  const handleEmail = async (b: BatchRow) => {
+    const res = await fetch(`/api/donations/disbursements/${b.id}/email`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const json = await readJson(res);
+    if (res.ok) toast(`Batch sheet emailed to ${json.outbox.toEmail} (logged to outbox)`);
+    else toast(json.error || "Email failed", "error");
+  };
+
+  const shareMessage = (b: BatchRow) =>
+    `Assalam-o-Alaikum,\n\nWelfare disbursement ${b.batchNo} (${b.batchDate}) — ${b.title}\n` +
+    `Beneficiaries: ${b.lines?.length ?? 0}\nTotal paid: PKR ${formatNum(b.totalAmount)}\n` +
+    `Voucher: ${b.voucherNo || "-"}\n\nShauoor Welfare Society`;
+
+  /* View-dialog navigation: previous / next batch within the current page. */
+  const viewBatchIndex = viewBatch ? rows.findIndex((row) => row.id === viewBatch.id) : -1;
+  const viewBatchPrevious = viewBatchIndex > 0 ? rows[viewBatchIndex - 1] : null;
+  const viewBatchNext =
+    viewBatchIndex >= 0 && viewBatchIndex < rows.length - 1 ? rows[viewBatchIndex + 1] : null;
+
   const exportCols = [
     { key: "batchNo", label: "Batch No" },
     { key: "title", label: "Title" },
@@ -163,17 +340,41 @@ export default function DisbursementsPage() {
     { key: "status", label: "Status" },
   ];
 
+  const formTotal = useMemo(
+    () => form.lines.reduce((sum, line) => sum + Number(line.paidAmount || 0), 0),
+    [form.lines]
+  );
+
+  const savedIndex = savedBatch
+    ? rows.findIndex((row) => row.id === Number(savedBatch.id))
+    : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
+  const fullSavedBatch = savedIndex >= 0 ? rows[savedIndex] : null;
+
   return (
     <ErpShell
       title="Welfare Disbursements"
-      subtitle="Batch → lines workflow (Draft → Approved → Paid) with auto CPV/BPV double-entry posting"
+      subtitle="Bank-portal membership list import, beneficiary/receipt references, workflow (Draft → Approved → Paid) and CPV/BPV posting"
       actions={
-        <button
-          onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900"
-        >
-          <Plus className="w-4 h-4" /> New Disbursement Batch
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setImportOpen(true)}
+            title="Upload the bank portal payment list (membership no. only is enough)"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Upload className="w-3.5 h-3.5" /> Import payment list
+          </button>
+          <button
+            onClick={openCreate}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900"
+          >
+            <Plus className="w-4 h-4" /> New Disbursement Batch
+          </button>
+        </div>
       }
     >
       <div className="space-y-4">
@@ -182,7 +383,7 @@ export default function DisbursementsPage() {
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={search}
+              value={searchInput}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search batch no, title, status..."
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm"
@@ -191,14 +392,29 @@ export default function DisbursementsPage() {
           <ExportButtons
             title="Welfare Disbursements"
             filename="disbursements"
+            table="disbursementBatches"
             columns={exportCols}
             rows={rows as unknown as Record<string, unknown>[]}
+            fetchRows={fetchAllRows}
           />
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          {isLoading ? (
-            <div className="p-8 text-center text-sm text-slate-500">Loading disbursement batches...</div>
+          {error ? (
+            <div className="p-8 text-center text-sm text-rose-600">
+              {error}
+              <button onClick={refresh} className="ml-2 underline font-semibold">
+                Retry
+              </button>
+            </div>
+          ) : isLoading ? (
+            <div className="p-8 text-center text-sm text-slate-500">
+              Loading disbursement batches...
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="p-12 text-center text-sm text-slate-500">
+              No disbursement batches yet — import the bank payment list to start.
+            </div>
           ) : (
             <div className="overflow-x-auto sticky-hscroll">
               <table className="w-full text-xs text-left whitespace-nowrap">
@@ -207,11 +423,12 @@ export default function DisbursementsPage() {
                     <th className="px-4 py-3">Batch No</th>
                     <th className="px-4 py-3">Title</th>
                     <th className="px-4 py-3">Date</th>
+                    <th className="px-4 py-3">Beneficiaries</th>
                     <th className="px-4 py-3">Workflow Trail</th>
                     <th className="px-4 py-3">Voucher</th>
                     <th className="px-4 py-3 text-right">Total (PKR)</th>
                     <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Workflow & Actions</th>
+                    <th className="px-4 py-3 text-right">Workflow &amp; Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -220,6 +437,12 @@ export default function DisbursementsPage() {
                       <td className="px-4 py-3 font-bold text-emerald-900">{b.batchNo}</td>
                       <td className="px-4 py-3 font-semibold">{b.title}</td>
                       <td className="px-4 py-3">{b.batchDate}</td>
+                      <td className="px-4 py-3">
+                        {b.lines?.length ?? 0}
+                        <span className="block text-[10px] text-slate-500">
+                          {b.programName || "General"}
+                        </span>
+                      </td>
                       <td className="px-4 py-3 text-[11px] text-slate-500">
                         Gen: {b.generatedBy || "-"}
                         {b.approvedBy ? ` · App: ${b.approvedBy}` : ""}
@@ -246,10 +469,10 @@ export default function DisbursementsPage() {
                             b.status === "paid"
                               ? "bg-emerald-100 text-emerald-800"
                               : b.status === "approved"
-                              ? "bg-amber-100 text-amber-800"
-                              : b.status === "cancelled"
-                              ? "bg-rose-100 text-rose-800"
-                              : "bg-slate-100 text-slate-700"
+                                ? "bg-amber-100 text-amber-800"
+                                : b.status === "cancelled"
+                                  ? "bg-rose-100 text-rose-800"
+                                  : "bg-slate-100 text-slate-700"
                           }`}
                         >
                           {b.status}
@@ -257,6 +480,22 @@ export default function DisbursementsPage() {
                       </td>
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
+                          <button
+                            onClick={() => setViewBatch(b)}
+                            title="View batch & beneficiaries"
+                            className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          {b.status !== "paid" && b.status !== "cancelled" && (
+                            <button
+                              onClick={() => openEdit(b)}
+                              title="Edit batch — attach donor & receipt references"
+                              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           {b.status === "draft" && (
                             <button
                               onClick={() => actionMutation.mutate({ id: b.id, action: "approve" })}
@@ -273,26 +512,29 @@ export default function DisbursementsPage() {
                               <Banknote className="w-3 h-3" /> Mark Paid
                             </button>
                           )}
+                          <ShareActions
+                            phone={b.lines?.[0]?.donorPhone}
+                            email={b.lines?.[0]?.donorEmail}
+                            message={shareMessage(b)}
+                            subject={`Disbursement ${b.batchNo} — Shauoor Welfare Society`}
+                            module="disbursements"
+                            recordId={b.id}
+                            attachmentName={`${b.batchNo}.pdf`}
+                            onEmail={() => handleEmail(b)}
+                          />
                           <button
-                            onClick={() =>
-                              printDisbursementA4({
-                                batchNo: b.batchNo,
-                                title: b.title,
-                                batchDate: b.batchDate,
-                                programName: b.programName,
-                                voucherNo: b.voucherNo,
-                                status: b.status,
-                                totalAmount: Number(b.totalAmount),
-                                lines: b.lines.map((l) => ({
-                                  ...l,
-                                  paidAmount: Number(l.paidAmount),
-                                })),
-                              })
-                            }
+                            onClick={() => batchForPrint(b, "A4")}
                             title="Print A4"
                             className="p-1.5 rounded-lg text-indigo-700 hover:bg-indigo-50"
                           >
                             <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => batchForPrint(b, "A5")}
+                            title="Print A5"
+                            className="px-1.5 py-1 rounded-lg text-indigo-700 hover:bg-indigo-50 text-[10px] font-bold border border-indigo-200"
+                          >
+                            A5
                           </button>
                           {b.status !== "cancelled" && (
                             <button
@@ -321,225 +563,506 @@ export default function DisbursementsPage() {
               </table>
             </div>
           )}
+
+          {total > 0 && (
+            <Pagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              isLoading={isFetching}
+              itemLabel="batches"
+            />
+          )}
         </div>
       </div>
 
-      {/* Create Batch Modal */}
+      {/* Create / Edit batch — full width & height so lookups never clip */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-2 sm:p-4">
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              createMutation.mutate();
+              saveMutation.mutate();
             }}
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
+            className="entry-form bg-white rounded-2xl shadow-xl border border-slate-200 max-w-[96vw] xl:max-w-7xl w-full h-[94vh] flex flex-col"
           >
-            <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center">
-              <h3 className="text-base font-bold text-slate-900">New Disbursement Batch</h3>
-              <button type="button" onClick={() => setModalOpen(false)} className="p-1.5 rounded-lg hover:bg-slate-100">
+            <div className="px-5 py-3 border-b border-slate-200 flex justify-between items-center">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editingId
+                    ? `Edit Disbursement Batch ${String(savedBatch?.batchNo ?? "")}`
+                    : "New Disbursement Batch"}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Beneficiaries can be entered by membership no., donor or receipt — the donor and
+                  receipt references are attached automatically
+                </p>
+              </div>
+              <button type="button" onClick={closeModal} className="p-1.5 rounded-lg hover:bg-slate-100">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-6 overflow-y-auto space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch Title *</label>
+
+            <div className="px-4 pt-3 space-y-2">
+              {savedBatch && (
+                <EntrySuccessActions
+                  title={`Disbursement batch ${String(savedBatch.batchNo ?? "")}`}
+                  summary={`Batch ${String(savedBatch.batchNo ?? "")} ${
+                    editingId ? "updated" : "saved"
+                  } · ${String(savedBatch.status ?? "draft")}`}
+                  fields={[
+                    { label: "Batch No", value: String(savedBatch.batchNo ?? "") },
+                    { label: "Title", value: String(savedBatch.title ?? "") },
+                    { label: "Date", value: String(savedBatch.batchDate ?? "") },
+                    { label: "Program", value: fullSavedBatch?.programName || "-" },
+                    { label: "Amount", value: formatNum(String(savedBatch.totalAmount ?? "0")) },
+                    { label: "Status", value: String(savedBatch.status ?? "") },
+                    { label: "Voucher No", value: String(savedBatch.voucherNo ?? "") },
+                  ]}
+                  onNew={() => {
+                    setEditingId(null);
+                    setSavedBatch(null);
+                    setUnresolved([]);
+                    setForm(blankForm());
+                  }}
+                  onClose={closeModal}
+                  onPrint={fullSavedBatch ? () => batchForPrint(fullSavedBatch, "A4") : undefined}
+                  onPrev={
+                    nav.previous ? () => openEdit(nav.previous as BatchRow) : undefined
+                  }
+                  onNext={nav.next ? () => openEdit(nav.next as BatchRow) : undefined}
+                  hasPrev={Boolean(nav.previous)}
+                  hasNext={Boolean(nav.next)}
+                  position={nav.position}
+                  busy={saveMutation.isPending}
+                />
+              )}
+
+              {unresolved.length > 0 && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] text-amber-900">
+                  <span className="font-bold">
+                    {unresolved.length} row(s) could not be linked to a donor:
+                  </span>{" "}
+                  {unresolved.map((u) => `${u.reference} (${u.reason})`).join("; ")}
+                </div>
+              )}
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 pb-40">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-x-4 gap-y-2">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-600">
+                    Batch title *
+                  </label>
                   <input
                     required
                     value={form.title}
                     onChange={(e) => setForm({ ...form, title: e.target.value })}
-                    placeholder="Monthly Widow & Ration Stipend"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    placeholder="Monthly widow & ration stipend"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Batch Date *</label>
+                  <label className="block text-[11px] font-semibold text-slate-600">
+                    Batch date *
+                  </label>
                   <input
                     type="date"
                     required
                     value={form.batchDate}
                     onChange={(e) => setForm({ ...form, batchDate: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Payment Voucher Type</label>
+                  <label className="block text-[11px] font-semibold text-slate-600">
+                    Payment voucher
+                  </label>
                   <select
                     value={form.voucherType}
                     onChange={(e) => setForm({ ...form, voucherType: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                   >
-                    <option value="CPV">CPV (Cash Payment)</option>
-                    <option value="BPV">BPV (Bank Payment)</option>
+                    <option value="CPV">CPV (cash payment)</option>
+                    <option value="BPV">BPV (bank payment)</option>
                   </select>
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Fund / Program</label>
-                  <select
+                  <label className="block text-[11px] font-semibold text-slate-600">
+                    Fund / program
+                  </label>
+                  <LookupSelect
+                    entity="costCenters"
                     value={form.costCenterId}
-                    onChange={(e) => setForm({ ...form, costCenterId: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                  >
-                    <option value="">General Welfare</option>
-                    {(locData?.costCenters || []).map((c) => (
-                      <option key={c.id} value={String(c.id)}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(value) => setForm({ ...form, costCenterId: value })}
+                    placeholder="General welfare"
+                    emptyLabel="General welfare (no cost center)"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-600">Notes</label>
+                  <input
+                    value={form.notes}
+                    onChange={(e) => setForm({ ...form, notes: e.target.value })}
+                    placeholder="Bank portal reference / batch remark"
+                  />
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex justify-between items-center">
-                  <h4 className="text-xs font-bold uppercase text-emerald-800">Beneficiary Lines</h4>
+              <div>
+                <div className="flex justify-between items-center border-b border-slate-200 pb-1">
+                  <h4 className="text-xs font-bold uppercase text-emerald-800">
+                    Beneficiary lines ({form.lines.length}) · PKR {formatNum(formTotal)}
+                  </h4>
                   <button
                     type="button"
-                    onClick={() =>
-                      setForm({
-                        ...form,
-                        lines: [
-                          ...form.lines,
-                          {
-                            receiptId: "",
-                            receiptNo: "",
-                            receiptDate: "",
-                            donorId: "",
-                            donorName: "",
-                            doneeId: "",
-                            doneeName: "",
-                            doneeCategory: "",
-                            programName: "",
-                            paidAmount: "",
-                            remarks: "",
-                          },
-                        ],
-                      })
-                    }
+                    onClick={() => setForm({ ...form, lines: [...form.lines, blankLine()] })}
                     className="text-xs font-semibold text-emerald-800 hover:underline"
                   >
-                    + Add Line
+                    + Add line
                   </button>
                 </div>
-                {form.lines.map((line, idx) => (
-                  <div key={idx} className="grid sm:grid-cols-12 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 items-end">
-                    <div className="sm:col-span-4">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Source Receipt Ref</label>
-                      <select
-                        value={line.receiptId}
-                        onChange={(e) => {
-                          const rcp = (receiptsData?.rows || []).find(
-                            (r) => String(r.id) === e.target.value
-                          );
-                          const updated = [...form.lines];
-                          updated[idx].receiptId = e.target.value;
-                          if (rcp) {
-                            updated[idx].receiptNo = rcp.receiptNo;
-                            updated[idx].receiptDate = rcp.receiptDate;
-                            updated[idx].donorId = String(rcp.donorId);
-                            updated[idx].donorName = rcp.donorName;
-                            updated[idx].programName = rcp.fundName || "General";
-                            if (rcp.lines[0]?.doneeId) {
-                              updated[idx].doneeId = String(rcp.lines[0].doneeId);
-                              updated[idx].doneeName = rcp.lines[0].doneeName;
-                              updated[idx].doneeCategory = rcp.lines[0].category;
+
+                {form.lines.map((line, idx) => {
+                  const update = (patch: Partial<LineForm>) => {
+                    const updated = [...form.lines];
+                    updated[idx] = { ...updated[idx], ...patch };
+                    setForm({ ...form, lines: updated });
+                  };
+                  return (
+                    <div
+                      key={idx}
+                      className="grid grid-cols-12 gap-x-2 gap-y-1 items-end entry-lines-row py-1 border-b border-slate-100"
+                    >
+                      <div className="col-span-6 sm:col-span-2">
+                        <label className="block text-[10px] font-semibold text-slate-500">
+                          Membership No
+                        </label>
+                        <input
+                          value={line.membershipNo}
+                          onChange={(e) => update({ membershipNo: e.target.value })}
+                          placeholder="DNR-0101"
+                          className="font-mono"
+                        />
+                      </div>
+                      <div className="col-span-6 sm:col-span-3">
+                        <label className="block text-[10px] font-semibold text-slate-500">
+                          Donor
+                        </label>
+                        <LookupSelect
+                          entity="donors"
+                          value={line.donorId}
+                          onChange={(value) => update({ donorId: value })}
+                          placeholder="Search donor by name / membership no."
+                          emptyLabel="Clear donor"
+                        />
+                      </div>
+                      <div className="col-span-6 sm:col-span-3">
+                        <label className="block text-[10px] font-semibold text-slate-500">
+                          Donation receipt ref
+                        </label>
+                        <LookupSelect
+                          entity="receipts"
+                          value={line.receiptId}
+                          onChange={(value) => update({ receiptId: value })}
+                          onSelect={async (option) => {
+                            if (!option) return;
+                            try {
+                              const res = await fetch(`/api/donations/receipts/${option.id}`);
+                              if (!res.ok) return;
+                              const json = await readJson(res);
+                              const receipt = json.row;
+                              if (!receipt) return;
+                              update({
+                                receiptNo: receipt.receiptNo ?? "",
+                                receiptDate: receipt.receiptDate ?? "",
+                                donorId: receipt.donorId ? String(receipt.donorId) : line.donorId,
+                                donorName: receipt.donorName ?? "",
+                                paidAmount:
+                                  line.paidAmount || String(receipt.totalAmount ?? ""),
+                                doneeId:
+                                  receipt.lines?.[0]?.doneeId
+                                    ? String(receipt.lines[0].doneeId)
+                                    : line.doneeId,
+                                doneeName: receipt.lines?.[0]?.doneeName ?? "",
+                                doneeCategory: receipt.lines?.[0]?.category ?? "",
+                              });
+                            } catch {
+                              /* hydration is a convenience only */
                             }
-                          }
-                          setForm({ ...form, lines: updated });
-                        }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white"
-                      >
-                        <option value="">Select Receipt (optional)...</option>
-                        {(receiptsData?.rows || []).map((r) => (
-                          <option key={r.id} value={String(r.id)}>
-                            {r.receiptNo} — {r.donorName}
-                          </option>
-                        ))}
-                      </select>
+                          }}
+                          placeholder="Receipt no."
+                          emptyLabel="No receipt reference"
+                        />
+                      </div>
+                      <div className="col-span-6 sm:col-span-2">
+                        <label className="block text-[10px] font-semibold text-slate-500">
+                          Donee
+                        </label>
+                        <LookupSelect
+                          entity="donees"
+                          value={line.doneeId}
+                          onChange={(value) => update({ doneeId: value })}
+                          placeholder="General welfare"
+                          emptyLabel="General welfare"
+                        />
+                      </div>
+                      <div className="col-span-5 sm:col-span-1">
+                        <label className="block text-[10px] font-semibold text-slate-500">
+                          Amount *
+                        </label>
+                        <input
+                          type="number"
+                          required
+                          min={1}
+                          step="0.01"
+                          value={line.paidAmount}
+                          onChange={(e) => update({ paidAmount: e.target.value })}
+                          className="font-mono text-right"
+                        />
+                      </div>
+                      <div className="col-span-1 text-right">
+                        {form.lines.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setForm({
+                                ...form,
+                                lines: form.lines.filter((_, i) => i !== idx),
+                              })
+                            }
+                            className="p-1 text-rose-600"
+                            title="Remove line"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <div className="col-span-12 sm:col-span-6">
+                        <input
+                          value={line.programName}
+                          onChange={(e) => update({ programName: e.target.value })}
+                          placeholder="Program / purpose (optional)"
+                          className="text-[11px]"
+                        />
+                      </div>
+                      <div className="col-span-12 sm:col-span-6">
+                        <input
+                          value={line.remarks}
+                          onChange={(e) => update({ remarks: e.target.value })}
+                          placeholder="Line remark (optional)"
+                          className="text-[11px]"
+                        />
+                      </div>
                     </div>
-                    <div className="sm:col-span-4">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Donee *</label>
-                      <select
-                        required
-                        value={line.doneeId}
-                        onChange={(e) => {
-                          const dn = (doneesData?.rows || []).find(
-                            (d) => String(d.id) === e.target.value
-                          );
-                          const updated = [...form.lines];
-                          updated[idx].doneeId = e.target.value;
-                          if (dn) {
-                            updated[idx].doneeName = dn.name;
-                            updated[idx].doneeCategory = dn.category;
-                          }
-                          setForm({ ...form, lines: updated });
-                        }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white"
-                      >
-                        <option value="">Select Donee...</option>
-                        {(doneesData?.rows || []).map((d) => (
-                          <option key={d.id} value={String(d.id)}>
-                            {d.name} ({d.category})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="sm:col-span-3">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Paid Amount (PKR) *</label>
-                      <input
-                        type="number"
-                        required
-                        min={1}
-                        value={line.paidAmount}
-                        onChange={(e) => {
-                          const updated = [...form.lines];
-                          updated[idx].paidAmount = e.target.value;
-                          setForm({ ...form, lines: updated });
-                        }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
-                      />
-                    </div>
-                    <div className="sm:col-span-1 text-right">
-                      {form.lines.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setForm({ ...form, lines: form.lines.filter((_, i) => i !== idx) })
-                          }
-                          className="p-1.5 text-rose-600"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
-            <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-2 bg-slate-50 rounded-b-2xl">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={createMutation.isPending}
-                className="px-5 py-2 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900"
-              >
-                {createMutation.isPending ? "Saving..." : "Create Draft Batch"}
-              </button>
+
+            <div className="px-4 py-3 border-t border-slate-200 flex flex-wrap justify-between items-center gap-2 bg-slate-50 rounded-b-2xl">
+              <div className="text-xs font-semibold text-slate-600">
+                Total: PKR {formatNum(formTotal)}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={saveMutation.isPending || loadingDetail}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 disabled:opacity-60"
+                >
+                  {saveMutation.isPending || loadingDetail ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                  )}
+                  {editingId ? "Save changes" : "Save batch"}
+                </button>
+              </div>
             </div>
           </form>
         </div>
       )}
 
-      <VoucherViewDialog
-        voucherId={viewVoucherId}
-        onClose={() => setViewVoucherId(null)}
+      {/* View batch */}
+      {viewBatch && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-[96vw] xl:max-w-6xl w-full h-[90vh] flex flex-col">
+            <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2">
+              <div>
+                <h3 className="font-bold text-slate-900">
+                  {viewBatch.batchNo} — {viewBatch.title}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {viewBatch.batchDate} · {viewBatch.lines?.length ?? 0} beneficiar
+                  {(viewBatch.lines?.length ?? 0) === 1 ? "y" : "ies"} · PKR{" "}
+                  {formatNum(viewBatch.totalAmount)} · Voucher {viewBatch.voucherNo || "not posted"}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-lg border border-slate-200 overflow-hidden">
+                  <button
+                    onClick={() => viewBatchPrevious && setViewBatch(viewBatchPrevious)}
+                    disabled={!viewBatchPrevious}
+                    title="Previous batch"
+                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-2 text-[10px] font-semibold text-slate-500">
+                    {viewBatchIndex >= 0 ? `${viewBatchIndex + 1} / ${rows.length}` : "-"}
+                  </span>
+                  <button
+                    onClick={() => viewBatchNext && setViewBatch(viewBatchNext)}
+                    disabled={!viewBatchNext}
+                    title="Next batch"
+                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+                {viewBatch.status !== "paid" && viewBatch.status !== "cancelled" && (
+                  <button
+                    onClick={() => {
+                      const target = viewBatch;
+                      setViewBatch(null);
+                      if (target) void openEdit(target);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-200 bg-white text-emerald-800 text-xs font-semibold"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Edit
+                  </button>
+                )}
+                <ShareActions
+                  phone={viewBatch.lines?.[0]?.donorPhone}
+                  email={viewBatch.lines?.[0]?.donorEmail}
+                  message={shareMessage(viewBatch)}
+                  subject={`Disbursement ${viewBatch.batchNo} — Shauoor Welfare Society`}
+                  module="disbursements"
+                  recordId={viewBatch.id}
+                  attachmentName={`${viewBatch.batchNo}.pdf`}
+                  onEmail={() => handleEmail(viewBatch)}
+                  withLabels
+                />
+                <button
+                  onClick={() => batchForPrint(viewBatch, "A4")}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold"
+                >
+                  <Printer className="w-3.5 h-3.5" /> A4
+                </button>
+                <button
+                  onClick={() => batchForPrint(viewBatch, "A5")}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold"
+                >
+                  <Printer className="w-3.5 h-3.5" /> A5
+                </button>
+                <button
+                  onClick={() => setViewBatch(null)}
+                  className="p-1.5 rounded-lg hover:bg-slate-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 overflow-y-auto text-xs">
+              <table className="w-full border border-slate-200 rounded-lg overflow-hidden">
+                <thead className="bg-slate-50">
+                  <tr>
+                    <th className="px-3 py-2 text-left">#</th>
+                    <th className="px-3 py-2 text-left">Donor</th>
+                    <th className="px-3 py-2 text-left">Receipt Ref</th>
+                    <th className="px-3 py-2 text-left">Donee</th>
+                    <th className="px-3 py-2 text-left">Program</th>
+                    <th className="px-3 py-2 text-right">Paid (PKR)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(viewBatch.lines || []).map((line, index) => (
+                    <tr key={line.id}>
+                      <td className="px-3 py-2 text-slate-500">{index + 1}</td>
+                      <td className="px-3 py-2 font-semibold">
+                        {line.donorName || "—"}
+                        {line.donorMembershipNo ? (
+                          <span className="block text-[10px] text-slate-500">
+                            {line.donorMembershipNo}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="px-3 py-2 font-mono">
+                        {line.receiptNo || "—"}
+                        {line.receiptDate ? (
+                          <span className="block text-[10px] text-slate-500">{line.receiptDate}</span>
+                        ) : null}
+                      </td>
+                      <td className="px-3 py-2">{line.doneeName || "General welfare"}</td>
+                      <td className="px-3 py-2">{line.programName || "-"}</td>
+                      <td className="px-3 py-2 text-right font-mono font-bold">
+                        {formatNum(line.paidAmount)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {viewBatch.notes ? (
+                <p className="mt-3 text-slate-600">
+                  <span className="font-semibold">Notes:</span> {viewBatch.notes}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Bank portal payment list"
+        templateColumns={[
+          { key: "membershipNo", label: "Membership No (enough on its own)" },
+          { key: "receiptNo", label: "Receipt No (optional reference)" },
+          { key: "paidAmount", label: "Paid Amount (defaults to receipt total)" },
+          { key: "programName", label: "Program / Purpose" },
+          { key: "remarks", label: "Remarks" },
+          { key: "instrumentNo", label: "Instrument / Bank Ref" },
+          { key: "instrumentDate", label: "Instrument Date (YYYY-MM-DD)" },
+          { key: "donorId", label: "Donor ID (alternative to membership no)" },
+          { key: "cnic", label: "CNIC (alternative to membership no)" },
+        ]}
+        sampleRow={{
+          membershipNo: "DNR-0101",
+          receiptNo: "",
+          paidAmount: 5000,
+          programName: "Monthly stipend",
+          remarks: "Bank portal 25-Dec",
+        }}
+        onUpload={async (importRows) => {
+          const res = await fetch("/api/donations/disbursements", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              importRows,
+              title: `Bank portal payment ${today}`,
+              batchDate: today,
+              notes: "Imported from bank portal membership list",
+            }),
+          });
+          const json = await readJson(res);
+          if (!res.ok) throw new Error(json.error || "Import failed");
+          refreshList();
+          toast(
+            `Created ${json.row.batchNo} with ${json.count} beneficiary line(s)` +
+              (json.unresolved?.length ? ` · ${json.unresolved.length} unmatched` : "")
+          );
+        }}
       />
+
+      <VoucherViewDialog voucherId={viewVoucherId} onClose={() => setViewVoucherId(null)} />
     </ErpShell>
   );
 }

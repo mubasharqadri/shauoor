@@ -9,6 +9,7 @@ const config: CrudPageConfig = {
   title: "Employees",
   subtitle: "HR profiles with NADRA CNIC verification, per-employee timings, qualifications, family & salary history",
   module: "employees",
+  tableKey: "employees",
   apiUrl: "/api/hrm/employees",
   defaultValues: {
     probationMonths: 3,
@@ -16,6 +17,7 @@ const config: CrudPageConfig = {
     timeOut: "17:00",
     status: "Probation",
     gender: "Male",
+    paymentMode: "cash",
     dateOfJoining: new Date().toISOString().slice(0, 10),
   },
   filterOptions: [{ key: "status", label: "Status", options: EMPLOYEE_STATUSES }],
@@ -26,6 +28,9 @@ const config: CrudPageConfig = {
     department: "Field Operations",
     dateOfJoining: "2026-01-15",
     salary: "65000",
+    paymentMode: "bank",
+    bankName: "Meezan Bank",
+    bankAccountNo: "PK36MEZN0000110000000001",
     status: "Active",
   },
   columns: [
@@ -49,6 +54,12 @@ const config: CrudPageConfig = {
     },
     { key: "timeIn", label: "Shift", render: (_v, r) => `${r.timeIn}–${r.timeOut}` },
     { key: "salary", label: "Salary", render: (v) => formatPKR(Number(v || 0)) },
+    {
+      key: "paymentMode",
+      label: "Payment",
+      render: (v, r) =>
+        v === "bank" ? `Bank · ${String(r.bankName || "—")}` : "Cash",
+    },
     { key: "status", label: "Status" },
   ],
   sections: [
@@ -85,6 +96,24 @@ const config: CrudPageConfig = {
             { key: "probation", label: "Probation on Rejoin" },
           ],
         },
+      ],
+    },
+    {
+      title: "Salary Payment Details (Payroll Mode)",
+      fields: [
+        {
+          key: "paymentMode",
+          label: "Salary Payment Mode",
+          type: "select",
+          options: [
+            { value: "cash", label: "Cash" },
+            { value: "bank", label: "Bank Transfer" },
+          ],
+        },
+        { key: "bankName", label: "Bank Name", type: "text", placeholder: "Meezan Bank" },
+        { key: "bankBranch", label: "Bank Branch", type: "text" },
+        { key: "bankAccountTitle", label: "Account Title", type: "text" },
+        { key: "bankAccountNo", label: "Account / IBAN Number", type: "text" },
       ],
     },
     {

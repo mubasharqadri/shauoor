@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
@@ -8,12 +8,17 @@ import { useToast } from "@/components/Providers";
 import { formatNum } from "@/lib/exports";
 import { ArrowLeft, Check } from "lucide-react";
 import Link from "next/link";
+import { readJson } from "@/lib/http";
 
 interface PreviewLine {
   employeeId: number;
   code: string;
   fullName: string;
   department: string;
+  designation?: string;
+  paymentMode?: string;
+  bankName?: string;
+  bankAccountNo?: string;
   basicSalary: number;
   allowances: number;
   otherDeductions: number;
@@ -28,8 +33,17 @@ interface PreviewLine {
 export default function GeneratePayrollPage() {
   const router = useRouter();
   const { toast } = useToast();
-  const [monthKey, setMonthKey] = useState(new Date().toISOString().slice(0, 7));
-  const [lines, setLines] = useState<PreviewLine[]>([]);
+  const [monthKey, setMonthKey] = useState(
+    () => new Date().toISOString().slice(0, 7)
+  );
+  /**
+   * Edits are stored per employee instead of copying the preview into state.
+   * Changing the month therefore always shows fresh server figures, and no
+   * effect is needed to keep React state in sync with query data.
+   */
+  const [overrides, setOverrides] = useState<
+    Record<number, Partial<PreviewLine>>
+  >({});
   const [posting, setPosting] = useState(false);
 
   const { data, isLoading } = useQuery({
@@ -38,26 +52,28 @@ export default function GeneratePayrollPage() {
       (await fetch(`/api/hrm/salaries/generate?monthKey=${monthKey}`)).json(),
   });
 
-  useEffect(() => {
-    if (data?.preview) setLines(data.preview);
-  }, [data?.preview]);
+  const lines = useMemo<PreviewLine[]>(() => {
+    const preview = (data?.preview ?? []) as PreviewLine[];
+    return preview.map((line) => {
+      const merged = { ...line, ...(overrides[line.employeeId] ?? {}) };
+      const grossSalary =
+        Number(merged.basicSalary || 0) + Number(merged.allowances || 0);
+      const netSalary = Math.max(
+        0,
+        grossSalary -
+          Number(merged.taxAmount || 0) -
+          Number(merged.loanDeduction || 0) -
+          Number(merged.advanceDeduction || 0) -
+          Number(merged.otherDeductions || 0)
+      );
+      return { ...merged, grossSalary, netSalary };
+    });
+  }, [data?.preview, overrides]);
 
   const updateLine = (idx: number, patch: Partial<PreviewLine>) => {
-    setLines((prev) => {
-      const next = [...prev];
-      const cur = { ...next[idx], ...patch };
-      cur.grossSalary = Number(cur.basicSalary || 0) + Number(cur.allowances || 0);
-      cur.netSalary = Math.max(
-        0,
-        cur.grossSalary -
-          Number(cur.taxAmount || 0) -
-          Number(cur.loanDeduction || 0) -
-          Number(cur.advanceDeduction || 0) -
-          Number(cur.otherDeductions || 0)
-      );
-      next[idx] = cur;
-      return next;
-    });
+    const employeeId = lines[idx]?.employeeId;
+    if (!employeeId) return;
+    setOverrides((prev) => ({ ...prev, [employeeId]: { ...prev[employeeId], ...patch } }));
   };
 
   const handlePost = async () => {
@@ -68,7 +84,7 @@ export default function GeneratePayrollPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ monthKey, lines }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed");
       toast(`Payroll ${monthKey} posted! Voucher: ${json.voucher?.voucherNo || ""}`);
       router.push("/hrm/salaries");
@@ -101,7 +117,10 @@ export default function GeneratePayrollPage() {
             <input
               type="month"
               value={monthKey}
-              onChange={(e) => setMonthKey(e.target.value)}
+              onChange={(e) => {
+                setMonthKey(e.target.value);
+                setOverrides({});
+              }}
               className="h-9 rounded-lg border border-slate-300 px-3 text-sm"
             />
           </div>
@@ -132,6 +151,8 @@ export default function GeneratePayrollPage() {
                 <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[11px]">
                   <tr>
                     <th className="px-3 py-3">Employee</th>
+                    <th className="px-3 py-3">Payment Mode</th>
+                    <th className="px-3 py-3">Bank / Account No.</th>
                     <th className="px-3 py-3">Basic</th>
                     <th className="px-3 py-3">Allowances</th>
                     <th className="px-3 py-3">Tax (FY 24-25)</th>
@@ -146,6 +167,37 @@ export default function GeneratePayrollPage() {
                     <tr key={l.employeeId}>
                       <td className="px-3 py-2.5 font-semibold">
                         {l.fullName} ({l.code})
+                        <div className="text-[10px] text-slate-500">{l.department}</div>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <select
+                          value={l.paymentMode ?? "cash"}
+                          onChange={(e) => updateLine(idx, { paymentMode: e.target.value })}
+                          className="border rounded px-2 py-1 text-xs bg-white"
+                        >
+                          <option value="cash">Cash</option>
+                          <option value="bank">Bank</option>
+                        </select>
+                      </td>
+                      <td className="px-3 py-2.5">
+                        <div className="flex gap-1">
+                          <input
+                            type="text"
+                            value={l.bankName ?? ""}
+                            onChange={(e) => updateLine(idx, { bankName: e.target.value })}
+                            placeholder="Bank name"
+                            disabled={(l.paymentMode ?? "cash") !== "bank"}
+                            className="w-32 border rounded px-2 py-1 text-xs disabled:bg-slate-50"
+                          />
+                          <input
+                            type="text"
+                            value={l.bankAccountNo ?? ""}
+                            onChange={(e) => updateLine(idx, { bankAccountNo: e.target.value })}
+                            placeholder="Account / IBAN"
+                            disabled={(l.paymentMode ?? "cash") !== "bank"}
+                            className="w-36 border rounded px-2 py-1 text-xs font-mono disabled:bg-slate-50"
+                          />
+                        </div>
                       </td>
                       <td className="px-3 py-2.5 font-mono">{formatNum(l.basicSalary)}</td>
                       <td className="px-3 py-2.5">

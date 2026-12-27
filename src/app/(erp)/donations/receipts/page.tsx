@@ -1,24 +1,53 @@
 "use client";
 
-import React, { useState } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import React, { useMemo, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
 import ExportButtons from "@/components/ExportButtons";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
+import ImportModal from "@/components/ImportModal";
 import VoucherViewDialog from "@/components/VoucherViewDialog";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
+import ShareActions from "@/components/ShareActions";
 import { useToast } from "@/components/Providers";
-import { formatNum, printReceiptA4, printThermal } from "@/lib/exports";
+import {
+  exportPDF,
+  formatNum,
+  printReceiptA4,
+  printThermal,
+} from "@/lib/exports";
+import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
   Search,
   Eye,
+  Pencil,
   Printer,
-  Mail,
+  Upload,
   Ban,
   Trash2,
   X,
   Check,
   Receipt as ReceiptIcon,
+  AlertTriangle,
+  Loader2,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
+import { readJson } from "@/lib/http";
+
+interface ReceiptLineRow {
+  id: number;
+  doneeId: number | null;
+  doneeName: string;
+  guardianName: string;
+  category: string;
+  amount: string;
+  fromDate: string;
+  toDate: string;
+  remarks: string;
+}
 
 interface ReceiptRow {
   id: number;
@@ -28,6 +57,7 @@ interface ReceiptRow {
   donorId: number;
   donorName: string;
   donorPhone: string;
+  donorEmail: string;
   restrictFund: boolean;
   costCenterId: number | null;
   fundName: string;
@@ -39,17 +69,7 @@ interface ReceiptRow {
   totalAmount: string;
   remarks: string;
   status: string;
-  lines: Array<{
-    id: number;
-    doneeId: number | null;
-    doneeName: string;
-    guardianName: string;
-    category: string;
-    amount: string;
-    fromDate: string;
-    toDate: string;
-    remarks: string;
-  }>;
+  lines: ReceiptLineRow[];
   distributions: Array<{
     id: number;
     monthLabel: string;
@@ -58,16 +78,61 @@ interface ReceiptRow {
   }>;
 }
 
+interface ReceiptLineForm {
+  doneeId: string;
+  category: string;
+  amount: string;
+  fromDate: string;
+  toDate: string;
+  remarks: string;
+}
+
+interface ReceiptForm {
+  receiptNo: string;
+  receiptDate: string;
+  donationDate: string;
+  donorId: string;
+  restrictFund: boolean;
+  costCenterId: string;
+  instrumentNo: string;
+  instrumentDate: string;
+  voucherType: string;
+  remarks: string;
+  lines: ReceiptLineForm[];
+}
+
+/** 1st day of the running month — the default support period. */
+function monthStart(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+}
+
+/** Last day of the running month. */
+function monthEnd(): string {
+  const now = new Date();
+  const last = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+  return `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}-${String(
+    last.getDate()
+  ).padStart(2, "0")}`;
+}
+
 export default function DonationReceiptsPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [search, setSearch] = useState("");
+
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [savedReceipt, setSavedReceipt] = useState<Record<string, unknown> | null>(null);
+  const [voucherWarning, setVoucherWarning] = useState("");
   const [viewReceipt, setViewReceipt] = useState<ReceiptRow | null>(null);
   const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
 
   const today = new Date().toISOString().slice(0, 10);
-  const [form, setForm] = useState({
+
+  const blankForm = (): ReceiptForm => ({
+    receiptNo: "",
     receiptDate: today,
     donationDate: today,
     donorId: "",
@@ -82,51 +147,79 @@ export default function DonationReceiptsPage() {
         doneeId: "",
         category: "General Relief",
         amount: "",
-        fromDate: today,
-        toDate: today,
+        fromDate: monthStart(),
+        toDate: monthEnd(),
         remarks: "",
       },
     ],
   });
 
-  const { data, isLoading } = useQuery<{ rows: ReceiptRow[] }>({
-    queryKey: ["receipts", search],
-    queryFn: async () => {
-      const res = await fetch(`/api/donations/receipts?q=${encodeURIComponent(search)}`);
-      return res.json();
-    },
-  });
+  const [form, setForm] = useState<ReceiptForm>(blankForm);
 
-  const { data: donorsData } = useQuery<{ rows: Array<{ id: number; name: string; membershipNo: string }> }>({
-    queryKey: ["donors-mini"],
-    queryFn: async () => (await fetch("/api/donations/donors")).json(),
-  });
-
-  const { data: doneesData } = useQuery<{ rows: Array<{ id: number; name: string; guardianName: string; category: string }> }>({
-    queryKey: ["donees-mini"],
-    queryFn: async () => (await fetch("/api/donations/donees")).json(),
-  });
-
-  const { data: locData } = useQuery<{ costCenters: Array<{ id: number; name: string }> }>({
-    queryKey: ["setup-locations"],
-    queryFn: async () => (await fetch("/api/setup/locations")).json(),
-  });
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    searchInput,
+    setSearch,
+    setPage,
+    setPageSize,
+    fetchAllRows,
+    refresh,
+  } = useListQuery<ReceiptRow>({ url: "/api/donations/receipts", pageSize: 25 });
 
   const createMutation = useMutation({
     mutationFn: async () => {
-      const res = await fetch("/api/donations/receipts", {
-        method: "POST",
+      const url = editingId
+        ? `/api/donations/receipts/${editingId}`
+        : "/api/donations/receipts";
+      const res = await fetch(url, {
+        method: editingId ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed to save receipt");
       return json;
     },
     onSuccess: (json) => {
-      qc.invalidateQueries({ queryKey: ["receipts"] });
-      toast(`Receipt ${json.row.receiptNo} saved & voucher ${json.row.voucherNo} posted!`);
-      setModalOpen(false);
+      qc.invalidateQueries({ queryKey: ["list"] });
+      qc.invalidateQueries({ queryKey: ["vouchers"] });
+      const warning = String(json.warning || "");
+      setVoucherWarning(warning);
+      setSavedReceipt((json?.row as Record<string, unknown>) ?? { ...form });
+      if (json?.row?.id) setEditingId(Number(json.row.id));
+      toast(
+        `${editingId ? "Receipt updated" : `Receipt ${json.row?.receiptNo ?? ""} saved`}${
+          warning ? " — voucher pending" : ` & voucher ${json.row?.voucherNo ?? ""} posted`
+        }`,
+        warning ? "error" : undefined
+      );
+    },
+    onError: (err) => toast((err as Error).message, "error"),
+  });
+
+  const repostVoucher = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await fetch(`/api/donations/receipts/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "repost-voucher" }),
+      });
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Voucher could not be posted");
+      return json;
+    },
+    onSuccess: (json) => {
+      qc.invalidateQueries({ queryKey: ["list"] });
+      setVoucherWarning("");
+      setSavedReceipt((json?.row as Record<string, unknown>) ?? savedReceipt);
+      toast(`Voucher ${json.row?.voucherNo ?? ""} posted`);
     },
     onError: (err) => toast((err as Error).message, "error"),
   });
@@ -141,7 +234,7 @@ export default function DonationReceiptsPage() {
       if (!res.ok) throw new Error("Cancel failed");
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["receipts"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast("Receipt and linked voucher cancelled");
     },
   });
@@ -152,14 +245,72 @@ export default function DonationReceiptsPage() {
       if (!res.ok) throw new Error("Delete failed");
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["receipts"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
+      if (rows.length === 1 && page > 1) setPage(page - 1);
       toast("Receipt deleted");
     },
   });
 
+  const openCreate = () => {
+    setEditingId(null);
+    setSavedReceipt(null);
+    setVoucherWarning("");
+    setForm(blankForm());
+    setModalOpen(true);
+  };
+
+  /** Loads a receipt with its lines so it can be edited in the same dialog. */
+  const openEdit = async (row: ReceiptRow) => {
+    setEditingId(row.id);
+    setSavedReceipt(null);
+    setVoucherWarning("");
+    setModalOpen(true);
+    setLoadingDetail(true);
+    try {
+      const res = await fetch(`/api/donations/receipts/${row.id}`);
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Could not load the receipt");
+      const receipt = json.row as ReceiptRow;
+      setForm({
+        receiptNo: receipt.receiptNo,
+        receiptDate: receipt.receiptDate,
+        donationDate: receipt.donationDate,
+        donorId: String(receipt.donorId ?? ""),
+        restrictFund: Boolean(receipt.restrictFund),
+        costCenterId: receipt.costCenterId ? String(receipt.costCenterId) : "",
+        instrumentNo: receipt.instrumentNo || "",
+        instrumentDate: receipt.instrumentDate || today,
+        voucherType: receipt.voucherType || "BRV",
+        remarks: receipt.remarks || "",
+        lines:
+          receipt.lines.length > 0
+            ? receipt.lines.map((line) => ({
+                doneeId: line.doneeId ? String(line.doneeId) : "",
+                category: line.category || "General Relief",
+                amount: String(line.amount ?? ""),
+                fromDate: line.fromDate,
+                toDate: line.toDate,
+                remarks: line.remarks || "",
+              }))
+            : blankForm().lines,
+      });
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
+  const closeModal = () => {
+    setModalOpen(false);
+    setEditingId(null);
+    setSavedReceipt(null);
+    setVoucherWarning("");
+  };
+
   const handleEmail = async (r: ReceiptRow) => {
     const res = await fetch(`/api/donations/receipts/${r.id}/email`, { method: "POST" });
-    const json = await res.json();
+    const json = await readJson(res);
     if (res.ok) {
       toast(`Receipt PDF emailed to ${json.outbox.toEmail} (logged to outbox)`);
     } else {
@@ -167,7 +318,49 @@ export default function DonationReceiptsPage() {
     }
   };
 
-  const rows = data?.rows || [];
+  const receiptForPrint = (r: ReceiptRow) => ({
+    receiptNo: r.receiptNo,
+    receiptDate: r.receiptDate,
+    donationDate: r.donationDate,
+    donorName: r.donorName,
+    donorPhone: r.donorPhone,
+    restrictFund: r.restrictFund,
+    fundName: r.fundName,
+    voucherNo: r.voucherNo,
+    instrumentNo: r.instrumentNo,
+    totalAmount: Number(r.totalAmount),
+    remarks: r.remarks,
+    lines: (r.lines || []).map((l) => ({
+      doneeName: l.doneeName,
+      category: l.category,
+      amount: Number(l.amount),
+      fromDate: l.fromDate,
+      toDate: l.toDate,
+      remarks: l.remarks,
+    })),
+    distributions: (r.distributions || []).map((d) => ({
+      monthLabel: d.monthLabel,
+      doneeName: d.doneeName,
+      amount: Number(d.amount),
+    })),
+  });
+
+  const handlePrintReceipt = (r: ReceiptRow, paper: "A4" | "A5" = "A4") =>
+    printReceiptA4(receiptForPrint(r), { paper });
+
+  const shareMessage = (r: ReceiptRow) =>
+    `Assalam-o-Alaikum ${r.donorName},\n\n` +
+    `Thank you for your donation of PKR ${formatNum(r.totalAmount)}.\n` +
+    `Receipt No: ${r.receiptNo}\nDate: ${r.receiptDate}\n` +
+    `Fund: ${r.fundName || "General Welfare"}\n\n` +
+    `Shauoor Welfare Society`;
+
+  /* View-dialog navigation: previous / next receipt within the current page. */
+  const viewIndex = viewReceipt ? rows.findIndex((row) => row.id === viewReceipt.id) : -1;
+  const viewPrevious = viewIndex > 0 ? rows[viewIndex - 1] : null;
+  const viewNext =
+    viewIndex >= 0 && viewIndex < rows.length - 1 ? rows[viewIndex + 1] : null;
+
   const exportCols = [
     { key: "receiptNo", label: "Receipt No" },
     { key: "receiptDate", label: "Date" },
@@ -178,45 +371,40 @@ export default function DonationReceiptsPage() {
     { key: "status", label: "Status" },
   ];
 
-  const handlePrintReceipt = (r: ReceiptRow) => {
-    printReceiptA4({
-      receiptNo: r.receiptNo,
-      receiptDate: r.receiptDate,
-      donationDate: r.donationDate,
-      donorName: r.donorName,
-      donorPhone: r.donorPhone,
-      restrictFund: r.restrictFund,
-      fundName: r.fundName,
-      voucherNo: r.voucherNo,
-      instrumentNo: r.instrumentNo,
-      totalAmount: Number(r.totalAmount),
-      remarks: r.remarks,
-      lines: r.lines.map((l) => ({
-        doneeName: l.doneeName,
-        category: l.category,
-        amount: Number(l.amount),
-        fromDate: l.fromDate,
-        toDate: l.toDate,
-      })),
-      distributions: r.distributions.map((d) => ({
-        monthLabel: d.monthLabel,
-        doneeName: d.doneeName,
-        amount: Number(d.amount),
-      })),
-    });
+  const totalAmount = useMemo(
+    () => form.lines.reduce((sum, line) => sum + Number(line.amount || 0), 0),
+    [form.lines]
+  );
+
+  const savedIndex = savedReceipt
+    ? rows.findIndex((row) => row.id === Number(savedReceipt.id))
+    : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
   };
+  const fullSavedReceipt = savedIndex >= 0 ? rows[savedIndex] : null;
 
   return (
     <ErpShell
       title="Donation Receipts"
-      subtitle="Master-detail receipts with month-wise auto-distribution & automatic CRV/BRV double-entry vouchers"
+      subtitle="Master-detail receipts with month-wise auto-distribution, editing, CSV import, share & A4/A5 printing"
       actions={
-        <button
-          onClick={() => setModalOpen(true)}
-          className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 shadow-sm"
-        >
-          <Plus className="w-4 h-4" /> New Receipt
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setImportOpen(true)}
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <Upload className="w-3.5 h-3.5" /> Import CSV
+          </button>
+          <button
+            onClick={openCreate}
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 shadow-sm"
+          >
+            <Plus className="w-4 h-4" /> New Receipt
+          </button>
+        </div>
       }
     >
       <div className="space-y-4">
@@ -225,7 +413,7 @@ export default function DonationReceiptsPage() {
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={search}
+              value={searchInput}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search receipt no, donor, voucher..."
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm"
@@ -234,13 +422,22 @@ export default function DonationReceiptsPage() {
           <ExportButtons
             title="Donation Receipts"
             filename="donation-receipts"
+            table="donationReceipts"
             columns={exportCols}
             rows={rows as unknown as Record<string, unknown>[]}
+            fetchRows={fetchAllRows}
           />
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-          {isLoading ? (
+          {error ? (
+            <div className="p-8 text-center text-sm text-rose-600">
+              {error}
+              <button onClick={refresh} className="ml-2 underline font-semibold">
+                Retry
+              </button>
+            </div>
+          ) : isLoading ? (
             <div className="p-8 text-center text-sm text-slate-500">Loading receipts...</div>
           ) : rows.length === 0 ? (
             <div className="p-12 text-center text-sm text-slate-500">No receipts found.</div>
@@ -264,7 +461,12 @@ export default function DonationReceiptsPage() {
                     <tr key={r.id} className="hover:bg-emerald-50/30">
                       <td className="px-4 py-3 font-bold text-emerald-900">{r.receiptNo}</td>
                       <td className="px-4 py-3">{r.receiptDate}</td>
-                      <td className="px-4 py-3 font-semibold">{r.donorName}</td>
+                      <td className="px-4 py-3 font-semibold">
+                        {r.donorName}
+                        {r.donorPhone ? (
+                          <span className="block text-[10px] text-slate-500">{r.donorPhone}</span>
+                        ) : null}
+                      </td>
                       <td className="px-4 py-3">{r.fundName || "General"}</td>
                       <td className="px-4 py-3">
                         {r.voucherId ? (
@@ -275,7 +477,7 @@ export default function DonationReceiptsPage() {
                             {r.voucherNo}
                           </button>
                         ) : (
-                          "-"
+                          <span className="text-amber-700 font-semibold">not posted</span>
                         )}
                       </td>
                       <td className="px-4 py-3 text-right font-mono font-bold">
@@ -296,17 +498,41 @@ export default function DonationReceiptsPage() {
                         <div className="inline-flex items-center gap-1">
                           <button
                             onClick={() => setViewReceipt(r)}
-                            title="View Receipt & Monthly Distribution"
+                            title="View receipt & monthly distribution"
                             className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100"
                           >
                             <Eye className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={() => handlePrintReceipt(r)}
-                            title="Print A4 Receipt"
+                            onClick={() => openEdit(r)}
+                            title="Edit receipt"
+                            className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <ShareActions
+                            phone={r.donorPhone}
+                            email={r.donorEmail}
+                            message={shareMessage(r)}
+                            subject={`Receipt ${r.receiptNo} — Shauoor Welfare Society`}
+                            module="receipts"
+                            recordId={r.id}
+                            attachmentName={`${r.receiptNo}.pdf`}
+                            onEmail={() => handleEmail(r)}
+                          />
+                          <button
+                            onClick={() => handlePrintReceipt(r, "A4")}
+                            title="Print A4 receipt"
                             className="p-1.5 rounded-lg text-indigo-700 hover:bg-indigo-50"
                           >
                             <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handlePrintReceipt(r, "A5")}
+                            title="Print A5 receipt"
+                            className="px-1.5 py-1 rounded-lg text-indigo-700 hover:bg-indigo-50 text-[10px] font-bold border border-indigo-200"
+                          >
+                            A5
                           </button>
                           <button
                             onClick={() =>
@@ -322,17 +548,10 @@ export default function DonationReceiptsPage() {
                           >
                             <ReceiptIcon className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            onClick={() => handleEmail(r)}
-                            title="Email PDF to Donor"
-                            className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50"
-                          >
-                            <Mail className="w-3.5 h-3.5" />
-                          </button>
                           {r.status === "active" && (
                             <button
                               onClick={() => cancelMutation.mutate(r.id)}
-                              title="Cancel Receipt"
+                              title="Cancel receipt"
                               className="p-1.5 rounded-lg text-amber-700 hover:bg-amber-50"
                             >
                               <Ban className="w-3.5 h-3.5" />
@@ -356,107 +575,196 @@ export default function DonationReceiptsPage() {
               </table>
             </div>
           )}
+
+          {total > 0 && (
+            <Pagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              isLoading={isFetching}
+              itemLabel="receipts"
+            />
+          )}
         </div>
       </div>
 
-      {/* Create Receipt Modal */}
+      {/* Create / Edit Receipt — wide & tall so every dropdown stays reachable */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-2 sm:p-4">
           <form
             onSubmit={(e) => {
               e.preventDefault();
               createMutation.mutate();
             }}
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
+            className="entry-form bg-white rounded-2xl shadow-xl border border-slate-200 max-w-[96vw] xl:max-w-7xl w-full h-[94vh] flex flex-col"
           >
-            <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center">
+            <div className="px-5 py-3 border-b border-slate-200 flex justify-between items-center">
               <div>
-                <h3 className="text-base font-bold text-slate-900">New Donation Receipt</h3>
-                <p className="text-xs text-slate-500">Auto-splits period into monthly distributions & posts CRV/BRV voucher</p>
+                <h3 className="text-base font-bold text-slate-900">
+                  {editingId ? `Edit Donation Receipt ${form.receiptNo}` : "New Donation Receipt"}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Period defaults to the whole running month — change it to any range you need
+                </p>
               </div>
-              <button type="button" onClick={() => setModalOpen(false)} className="p-1.5 rounded-lg hover:bg-slate-100">
+              <button type="button" onClick={closeModal} className="p-1.5 rounded-lg hover:bg-slate-100">
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-5">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Donor *</label>
-                  <select
+            <div className="px-4 pt-3 space-y-2">
+              {voucherWarning && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                  <span className="inline-flex items-center gap-1.5 font-semibold">
+                    <AlertTriangle className="w-4 h-4" /> {voucherWarning}
+                  </span>
+                  {savedReceipt?.id ? (
+                    <button
+                      type="button"
+                      onClick={() => repostVoucher.mutate(Number(savedReceipt.id))}
+                      disabled={repostVoucher.isPending}
+                      className="inline-flex items-center gap-1 rounded-lg bg-amber-700 px-2.5 py-1 text-[11px] font-bold text-white disabled:opacity-60"
+                    >
+                      {repostVoucher.isPending ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Check className="w-3 h-3" />
+                      )}
+                      Post voucher
+                    </button>
+                  ) : null}
+                </div>
+              )}
+
+              {savedReceipt && (
+                <EntrySuccessActions
+                  title={`Receipt ${String(savedReceipt.receiptNo ?? "")}`}
+                  summary={`Receipt ${String(savedReceipt.receiptNo ?? "")} ${
+                    editingId ? "updated" : "saved"
+                  }${savedReceipt.voucherNo ? ` · voucher ${String(savedReceipt.voucherNo)}` : ""}`}
+                  fields={[
+                    { label: "Receipt No", value: String(savedReceipt.receiptNo ?? "") },
+                    { label: "Receipt Date", value: String(savedReceipt.receiptDate ?? "") },
+                    { label: "Donation Date", value: String(savedReceipt.donationDate ?? "") },
+                    { label: "Donor", value: fullSavedReceipt?.donorName || "-" },
+                    { label: "Amount", value: formatNum(String(savedReceipt.totalAmount ?? "0")) },
+                    { label: "Voucher No", value: String(savedReceipt.voucherNo ?? "") },
+                    { label: "Status", value: String(savedReceipt.status ?? "active") },
+                  ]}
+                  onNew={() => {
+                    setEditingId(null);
+                    setSavedReceipt(null);
+                    setVoucherWarning("");
+                    setForm(blankForm());
+                  }}
+                  onClose={closeModal}
+                  onPrint={
+                    fullSavedReceipt
+                      ? () => handlePrintReceipt(fullSavedReceipt, "A4")
+                      : undefined
+                  }
+                  onPrev={
+                    nav.previous ? () => openEdit(nav.previous as ReceiptRow) : undefined
+                  }
+                  onNext={nav.next ? () => openEdit(nav.next as ReceiptRow) : undefined}
+                  hasPrev={Boolean(nav.previous)}
+                  hasNext={Boolean(nav.next)}
+                  position={nav.position}
+                  busy={createMutation.isPending}
+                />
+              )}
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 pb-40">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-x-4 gap-y-2">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-slate-600">Donor *</label>
+                  <LookupSelect
+                    entity="donors"
                     required
                     value={form.donorId}
-                    onChange={(e) => setForm({ ...form, donorId: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                  >
-                    <option value="">Select Donor...</option>
-                    {(donorsData?.rows || []).map((d) => (
-                      <option key={d.id} value={String(d.id)}>
-                        {d.name} ({d.membershipNo || "No ID"})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(value) => setForm({ ...form, donorId: value })}
+                    placeholder="Select donor..."
+                    emptyLabel="Clear donor"
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Receipt Date *</label>
+                  <label className="block text-[11px] font-semibold text-slate-600">Receipt Date *</label>
                   <input
                     type="date"
                     required
                     value={form.receiptDate}
                     onChange={(e) => setForm({ ...form, receiptDate: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Voucher Type *</label>
+                  <label className="block text-[11px] font-semibold text-slate-600">Donation Date</label>
+                  <input
+                    type="date"
+                    value={form.donationDate}
+                    onChange={(e) => setForm({ ...form, donationDate: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600">Voucher Type</label>
                   <select
                     value={form.voucherType}
                     onChange={(e) => setForm({ ...form, voucherType: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                   >
-                    <option value="BRV">BRV (Bank Receipt)</option>
-                    <option value="CRV">CRV (Cash Receipt)</option>
+                    <option value="BRV">BRV (Bank receipt)</option>
+                    <option value="CRV">CRV (Cash receipt)</option>
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Fund / Cost Center</label>
-                  <select
+                  <label className="block text-[11px] font-semibold text-slate-600">Fund / Cost Center</label>
+                  <LookupSelect
+                    entity="costCenters"
                     value={form.costCenterId}
-                    onChange={(e) => setForm({ ...form, costCenterId: e.target.value })}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                  >
-                    <option value="">General Fund</option>
-                    {(locData?.costCenters || []).map((cc) => (
-                      <option key={cc.id} value={String(cc.id)}>
-                        {cc.name}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(value) => setForm({ ...form, costCenterId: value })}
+                    placeholder="General fund"
+                    emptyLabel="General fund (no cost center)"
+                  />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Instrument / Cheque No</label>
+                  <label className="block text-[11px] font-semibold text-slate-600">Instrument / Cheque No</label>
                   <input
                     value={form.instrumentNo}
                     onChange={(e) => setForm({ ...form, instrumentNo: e.target.value })}
-                    placeholder="Cheque / Online Ref"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    placeholder="Cheque / online ref"
                   />
                 </div>
-                <label className="flex items-center gap-2 pt-6 text-xs font-semibold text-slate-700">
+                <label className="flex items-center gap-2 pt-3 text-[11px] font-semibold text-slate-700">
                   <input
                     type="checkbox"
                     checked={form.restrictFund}
                     onChange={(e) => setForm({ ...form, restrictFund: e.target.checked })}
                   />
-                  Restrict Use in Fund
+                  Restrict use in fund
                 </label>
               </div>
 
-              {/* Detail Lines */}
-              <div className="space-y-2">
-                <div className="flex justify-between items-center">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600">Remarks</label>
+                  <input
+                    value={form.remarks}
+                    onChange={(e) => setForm({ ...form, remarks: e.target.value })}
+                    placeholder="Any note printed on the receipt"
+                  />
+                </div>
+                <div className="flex items-end justify-end text-xs font-semibold text-emerald-900">
+                  {form.lines.length} line(s) · Total PKR {formatNum(totalAmount)}
+                </div>
+              </div>
+
+              {/* Detail lines */}
+              <div>
+                <div className="flex justify-between items-center border-b border-slate-200 pb-1">
                   <h4 className="text-xs font-bold uppercase text-emerald-800">
-                    Receipt Detail Lines (Donee & Period Auto-Distribution)
+                    Beneficiary lines (month-wise auto distribution)
                   </h4>
                   <button
                     type="button"
@@ -465,91 +773,94 @@ export default function DonationReceiptsPage() {
                         ...form,
                         lines: [
                           ...form.lines,
-                          { doneeId: "", category: "General Relief", amount: "", fromDate: today, toDate: today, remarks: "" },
+                          {
+                            doneeId: "",
+                            category: "General Relief",
+                            amount: "",
+                            fromDate: monthStart(),
+                            toDate: monthEnd(),
+                            remarks: "",
+                          },
                         ],
                       })
                     }
                     className="text-xs font-semibold text-emerald-800 hover:underline"
                   >
-                    + Add Line
+                    + Add line
                   </button>
                 </div>
 
                 {form.lines.map((line, idx) => (
-                  <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 items-end">
-                    <div className="sm:col-span-3">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Donee</label>
-                      <select
+                  <div
+                    key={idx}
+                    className="grid grid-cols-12 gap-x-2 gap-y-1 items-end entry-lines-row py-1"
+                  >
+                    <div className="col-span-12 sm:col-span-4">
+                      <label className="block text-[10px] font-semibold text-slate-500">Donee</label>
+                      <LookupSelect
+                        entity="donees"
                         value={line.doneeId}
-                        onChange={(e) => {
+                        onChange={(value) => {
                           const updated = [...form.lines];
-                          updated[idx].doneeId = e.target.value;
+                          updated[idx] = { ...updated[idx], doneeId: value };
                           setForm({ ...form, lines: updated });
                         }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs bg-white"
-                      >
-                        <option value="">General Welfare</option>
-                        {(doneesData?.rows || []).map((dn) => (
-                          <option key={dn.id} value={String(dn.id)}>
-                            {dn.name} ({dn.guardianName || dn.category})
-                          </option>
-                        ))}
-                      </select>
+                        placeholder="General welfare"
+                        emptyLabel="General welfare (no specific donee)"
+                      />
                     </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Category</label>
+                    <div className="col-span-6 sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500">Category</label>
                       <input
                         value={line.category}
                         onChange={(e) => {
                           const updated = [...form.lines];
-                          updated[idx].category = e.target.value;
+                          updated[idx] = { ...updated[idx], category: e.target.value };
                           setForm({ ...form, lines: updated });
                         }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
                       />
                     </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">Amount *</label>
+                    <div className="col-span-6 sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500">Amount *</label>
                       <input
                         type="number"
                         required
                         min={1}
+                        step="0.01"
                         value={line.amount}
                         onChange={(e) => {
                           const updated = [...form.lines];
-                          updated[idx].amount = e.target.value;
+                          updated[idx] = { ...updated[idx], amount: e.target.value };
                           setForm({ ...form, lines: updated });
                         }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
+                        className="font-mono text-right"
                       />
                     </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">From Date</label>
+                    <div className="col-span-5 sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500">From</label>
                       <input
                         type="date"
                         value={line.fromDate}
                         onChange={(e) => {
                           const updated = [...form.lines];
-                          updated[idx].fromDate = e.target.value;
+                          updated[idx] = { ...updated[idx], fromDate: e.target.value };
                           setForm({ ...form, lines: updated });
                         }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
                       />
                     </div>
-                    <div className="sm:col-span-2">
-                      <label className="block text-[11px] font-semibold text-slate-600 mb-1">To Date</label>
+                    <div className="col-span-5 sm:col-span-2">
+                      <label className="block text-[10px] font-semibold text-slate-500">To</label>
                       <input
                         type="date"
                         value={line.toDate}
                         onChange={(e) => {
                           const updated = [...form.lines];
-                          updated[idx].toDate = e.target.value;
+                          updated[idx] = { ...updated[idx], toDate: e.target.value };
                           setForm({ ...form, lines: updated });
                         }}
-                        className="w-full rounded-lg border border-slate-300 px-2 py-1.5 text-xs"
                       />
                     </div>
-                    <div className="sm:col-span-1 text-right">
+                    <div className="col-span-2 sm:col-span-1 text-right">
                       {form.lines.length > 1 && (
                         <button
                           type="button"
@@ -559,55 +870,149 @@ export default function DonationReceiptsPage() {
                               lines: form.lines.filter((_, i) => i !== idx),
                             })
                           }
-                          className="p-1.5 text-rose-600 hover:bg-rose-50 rounded"
+                          className="p-1 text-rose-600"
+                          title="Remove line"
                         >
-                          <X className="w-4 h-4" />
+                          <X className="w-3.5 h-3.5" />
                         </button>
                       )}
+                    </div>
+                    <div className="col-span-12 sm:col-span-9">
+                      <input
+                        value={line.remarks}
+                        onChange={(e) => {
+                          const updated = [...form.lines];
+                          updated[idx] = { ...updated[idx], remarks: e.target.value };
+                          setForm({ ...form, lines: updated });
+                        }}
+                        placeholder="Line remark (optional)"
+                        className="text-[11px]"
+                      />
                     </div>
                   </div>
                 ))}
               </div>
             </div>
 
-            <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-2 bg-slate-50 rounded-b-2xl">
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={createMutation.isPending}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900"
-              >
-                <Check className="w-3.5 h-3.5" />
-                {createMutation.isPending ? "Saving..." : "Save Receipt & Post Voucher"}
-              </button>
+            <div className="px-4 py-3 border-t border-slate-200 flex flex-wrap justify-between items-center gap-2 bg-slate-50 rounded-b-2xl">
+              <div className="text-xs font-semibold text-slate-600">
+                Net total: PKR {formatNum(totalAmount)}
+              </div>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={closeModal}
+                  className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={createMutation.isPending || loadingDetail}
+                  className="inline-flex items-center gap-1.5 px-5 py-2 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900 disabled:opacity-60"
+                >
+                  {createMutation.isPending || loadingDetail ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  {editingId ? "Save changes" : "Save receipt & post voucher"}
+                </button>
+              </div>
             </div>
           </form>
         </div>
       )}
 
-      {/* View Receipt Modal */}
+      {/* View receipt */}
       {viewReceipt && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-3xl w-full max-h-[88vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-200 flex justify-between items-center">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-[96vw] xl:max-w-6xl w-full h-[90vh] flex flex-col">
+            <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2">
               <div>
                 <h3 className="font-bold text-slate-900">Receipt {viewReceipt.receiptNo}</h3>
                 <p className="text-xs text-slate-500">
-                  Donor: {viewReceipt.donorName} · Voucher: {viewReceipt.voucherNo}
+                  Donor: {viewReceipt.donorName} · {viewReceipt.donorPhone || "no phone"} · Voucher:{" "}
+                  {viewReceipt.voucherNo || "not posted"}
                 </p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center rounded-lg border border-slate-200 overflow-hidden">
+                  <button
+                    onClick={() => viewPrevious && setViewReceipt(viewPrevious)}
+                    disabled={!viewPrevious}
+                    title="Previous receipt"
+                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="px-2 text-[10px] font-semibold text-slate-500">
+                    {viewIndex >= 0 ? `${viewIndex + 1} / ${rows.length}` : "-"}
+                  </span>
+                  <button
+                    onClick={() => viewNext && setViewReceipt(viewNext)}
+                    disabled={!viewNext}
+                    title="Next receipt"
+                    className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
                 <button
-                  onClick={() => handlePrintReceipt(viewReceipt)}
+                  onClick={() => {
+                    const target = viewReceipt;
+                    setViewReceipt(null);
+                    if (target) void openEdit(target);
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-emerald-200 bg-white text-emerald-800 text-xs font-semibold"
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit
+                </button>
+                <ShareActions
+                  phone={viewReceipt.donorPhone}
+                  email={viewReceipt.donorEmail}
+                  message={shareMessage(viewReceipt)}
+                  subject={`Receipt ${viewReceipt.receiptNo} — Shauoor Welfare Society`}
+                  module="receipts"
+                  recordId={viewReceipt.id}
+                  attachmentName={`${viewReceipt.receiptNo}.pdf`}
+                  onEmail={() => handleEmail(viewReceipt)}
+                  withLabels
+                />
+                <button
+                  onClick={() => handlePrintReceipt(viewReceipt, "A4")}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-800 text-white text-xs font-semibold"
                 >
-                  <Printer className="w-3.5 h-3.5" /> Print A4
+                  <Printer className="w-3.5 h-3.5" /> A4
+                </button>
+                <button
+                  onClick={() => handlePrintReceipt(viewReceipt, "A5")}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-semibold"
+                >
+                  <Printer className="w-3.5 h-3.5" /> A5
+                </button>
+                <button
+                  onClick={() =>
+                    exportPDF(
+                      `Receipt ${viewReceipt.receiptNo}`,
+                      [
+                        { key: "donee", label: "Donee" },
+                        { key: "category", label: "Category" },
+                        { key: "period", label: "Period" },
+                        { key: "amount", label: "Amount" },
+                      ],
+                      viewReceipt.lines.map((line) => ({
+                        donee: line.doneeName || "General Welfare",
+                        category: line.category,
+                        period: `${line.fromDate} → ${line.toDate}`,
+                        amount: Number(line.amount || 0),
+                      })),
+                      "portrait"
+                    )
+                  }
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
+                >
+                  PDF
                 </button>
                 <button onClick={() => setViewReceipt(null)} className="p-1.5 rounded-lg hover:bg-slate-100">
                   <X className="w-4 h-4" />
@@ -615,8 +1020,29 @@ export default function DonationReceiptsPage() {
               </div>
             </div>
             <div className="p-5 overflow-y-auto space-y-5 text-xs">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 rounded-xl p-3">
+                <div>
+                  <div className="text-[10px] uppercase text-slate-500">Receipt Date</div>
+                  <div className="font-semibold">{viewReceipt.receiptDate}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase text-slate-500">Donation Date</div>
+                  <div className="font-semibold">{viewReceipt.donationDate}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase text-slate-500">Fund</div>
+                  <div className="font-semibold">{viewReceipt.fundName || "General"}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase text-slate-500">Total</div>
+                  <div className="font-mono font-bold text-emerald-900">
+                    PKR {formatNum(viewReceipt.totalAmount)}
+                  </div>
+                </div>
+              </div>
+
               <div>
-                <h4 className="font-bold text-emerald-900 mb-2">Detail Lines</h4>
+                <h4 className="font-bold text-emerald-900 mb-2">Detail lines</h4>
                 <table className="w-full border border-slate-200 rounded-lg overflow-hidden">
                   <thead className="bg-slate-50">
                     <tr>
@@ -631,8 +1057,12 @@ export default function DonationReceiptsPage() {
                       <tr key={l.id}>
                         <td className="px-3 py-2">{l.doneeName || "General Welfare"}</td>
                         <td className="px-3 py-2">{l.category}</td>
-                        <td className="px-3 py-2">{l.fromDate} → {l.toDate}</td>
-                        <td className="px-3 py-2 text-right font-mono font-bold">{formatNum(l.amount)}</td>
+                        <td className="px-3 py-2">
+                          {l.fromDate} → {l.toDate}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono font-bold">
+                          {formatNum(l.amount)}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -640,7 +1070,7 @@ export default function DonationReceiptsPage() {
               </div>
 
               <div>
-                <h4 className="font-bold text-emerald-900 mb-2">Month-Wise Auto-Distribution</h4>
+                <h4 className="font-bold text-emerald-900 mb-2">Month-wise auto-distribution</h4>
                 <table className="w-full border border-slate-200 rounded-lg overflow-hidden">
                   <thead className="bg-slate-50">
                     <tr>
@@ -657,6 +1087,13 @@ export default function DonationReceiptsPage() {
                         <td className="px-3 py-2 text-right font-mono">{formatNum(d.amount)}</td>
                       </tr>
                     ))}
+                    {viewReceipt.distributions.length === 0 && (
+                      <tr>
+                        <td colSpan={3} className="px-3 py-3 text-center text-slate-500">
+                          No distribution rows.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -665,10 +1102,60 @@ export default function DonationReceiptsPage() {
         </div>
       )}
 
-      <VoucherViewDialog
-        voucherId={viewVoucherId}
-        onClose={() => setViewVoucherId(null)}
+      <ImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Donation Receipts"
+        templateColumns={[
+          { key: "membershipNo", label: "Donor Membership No" },
+          { key: "donorId", label: "Donor ID" },
+          { key: "cnic", label: "Donor CNIC" },
+          { key: "receiptNo", label: "Receipt No (same value groups lines)" },
+          { key: "receiptDate", label: "Receipt Date (YYYY-MM-DD)" },
+          { key: "donationDate", label: "Donation Date (YYYY-MM-DD)" },
+          { key: "voucherType", label: "Voucher Type (BRV/CRV)" },
+          { key: "costCenterId", label: "Fund / Cost Center ID" },
+          { key: "instrumentNo", label: "Instrument / Cheque No" },
+          { key: "doneeId", label: "Donee ID" },
+          { key: "category", label: "Category" },
+          { key: "amount", label: "Amount" },
+          { key: "fromDate", label: "From Date (YYYY-MM-DD)" },
+          { key: "toDate", label: "To Date (YYYY-MM-DD)" },
+          { key: "remarks", label: "Remarks" },
+        ]}
+        sampleRow={{
+          membershipNo: "DNR-0101",
+          receiptNo: "RCP-2026-9001",
+          receiptDate: today,
+          donationDate: today,
+          voucherType: "BRV",
+          instrumentNo: "CHQ-88231",
+          category: "General Relief",
+          amount: 5000,
+          fromDate: monthStart(),
+          toDate: monthEnd(),
+          remarks: "Imported from bank statement",
+        }}
+        onUpload={async (importRows) => {
+          const res = await fetch("/api/donations/receipts", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ importRows }),
+          });
+          const json = await readJson(res);
+          if (!res.ok) throw new Error(json.error || "Import failed");
+          qc.invalidateQueries({ queryKey: ["list"] });
+          toast(
+            `Imported ${json.count} receipt(s)` +
+              (json.unresolved?.length
+                ? ` · ${json.unresolved.length} membership no. not found`
+                : "") +
+              (json.warning ? " · voucher warning" : "")
+          );
+        }}
       />
+
+      <VoucherViewDialog voucherId={viewVoucherId} onClose={() => setViewVoucherId(null)} />
     </ErpShell>
   );
 }

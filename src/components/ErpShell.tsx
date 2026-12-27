@@ -24,6 +24,7 @@ import {
   FileSpreadsheet,
   PieChart,
   Scale,
+  Layers,
   Compass,
   Newspaper,
   Image as ImageIcon,
@@ -46,6 +47,7 @@ import {
   ChevronsUpDown,
   Search,
 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 interface NavItem {
   label: string;
@@ -76,7 +78,7 @@ const NAV_GROUPS: NavGroup[] = [
   {
     group: "CRM",
     items: [
-      { label: "Campaigns", href: "/crm/campaings", module: "campaigns", icon: Megaphone },
+      { label: "Campaigns", href: "/crm/campaigns", module: "campaigns", icon: Megaphone },
       { label: "Leads", href: "/crm/leads", module: "leads", icon: UserPlus },
       { label: "CRM Reports", href: "/crm/reports", module: "crm_reports", icon: BarChart3 },
     ],
@@ -98,6 +100,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Chart of Accounts", href: "/accounting/accounts", module: "accounts", icon: BookOpen },
       { label: "Double-Entry Vouchers", href: "/accounting/vouchers", module: "vouchers", icon: FileSpreadsheet },
+      { label: "General Ledger", href: "/accounting/general-ledger", module: "accounting_reports", icon: Layers },
       { label: "Financial Statements", href: "/accounting/reports", module: "accounting_reports", icon: Scale },
       { label: "Analytical Distribution", href: "/accounting/analytical", module: "analytical", icon: PieChart },
       { label: "Partner Ledger", href: "/accounting/partners", module: "partners", icon: Users },
@@ -226,7 +229,7 @@ export default function ErpShell({
     queryFn: async () => {
       const res = await fetch("/api/auth/me");
       if (!res.ok) return { user: null };
-      return res.json();
+      return readJson(res);
     },
   });
 

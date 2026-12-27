@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
+import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 export default function StoriesPage() {
   const { data, isLoading } = useQuery<{
@@ -31,7 +33,7 @@ export default function StoriesPage() {
     queryKey: ["public-stories"],
     queryFn: async () => {
       const res = await fetch("/api/public/stories");
-      return res.json();
+      return readJson(res);
     },
   });
 
@@ -57,7 +59,7 @@ export default function StoriesPage() {
                   href={`/stories/${p.slug}`}
                   className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md transition flex flex-col"
                 >
-                  <img
+                  <AppImage
                     src={p.coverImage || "/images/hero-welfare.png"}
                     alt={p.title}
                     className="h-48 w-full object-cover"
@@ -86,7 +88,7 @@ export default function StoriesPage() {
                     {m.mediaType === "video" ? (
                       <video src={m.url} controls className="h-44 w-full object-cover bg-black" />
                     ) : (
-                      <img src={m.url} alt={m.title} className="h-44 w-full object-cover" />
+                      <AppImage src={m.url} alt={m.title} className="h-44 w-full object-cover" />
                     )}
                     <div className="p-3.5 text-xs space-y-1">
                       <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 font-semibold text-[10px]">

@@ -3,7 +3,17 @@ import { db } from "@/db";
 import { attendanceLogs, employees } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit } from "@/lib/audit";
-import { desc, eq } from "drizzle-orm";
+import { count, eq, gte, lte } from "drizzle-orm";
+import {
+  buildListResult,
+  combine,
+  containsSearch,
+  exactFilter,
+  orderByColumn,
+  pageWindow,
+  parseListParams,
+} from "@/lib/list-query";
+import { toUserMessage } from "@/lib/api-errors";
 
 function computeLateMinutes(officeIn: string, checkIn: string): number {
   if (!officeIn || !checkIn) return 0;
@@ -18,42 +28,91 @@ export async function GET(req: NextRequest) {
   const auth = await requireAccess("attendance", "view");
   if ("error" in auth) return auth.error;
 
-  const q = (new URL(req.url).searchParams.get("q") || "").trim().toLowerCase();
+  try {
+    const url = new URL(req.url);
+    const params = parseListParams(url, {
+      defaultPageSize: 50,
+      allowedSorts: ["id", "date", "employeeName", "status", "lateMinutes"],
+      defaultSort: "date",
+      defaultDir: "desc",
+      allowedFilters: ["status", "mode", "date"],
+    });
 
-  const rows = await db
-    .select({
-      id: attendanceLogs.id,
-      employeeId: attendanceLogs.employeeId,
-      employeeName: employees.fullName,
-      employeeCode: employees.code,
-      department: employees.department,
-      empTimeIn: employees.timeIn,
-      empTimeOut: employees.timeOut,
-      date: attendanceLogs.date,
-      status: attendanceLogs.status,
-      officeTimeIn: attendanceLogs.officeTimeIn,
-      officeTimeOut: attendanceLogs.officeTimeOut,
-      checkIn: attendanceLogs.checkIn,
-      checkOut: attendanceLogs.checkOut,
-      lateMinutes: attendanceLogs.lateMinutes,
-      mode: attendanceLogs.mode,
-      remarks: attendanceLogs.remarks,
-    })
-    .from(attendanceLogs)
-    .innerJoin(employees, eq(attendanceLogs.employeeId, employees.id))
-    .orderBy(desc(attendanceLogs.date), desc(attendanceLogs.id));
+    const { limit, offset } = pageWindow(params);
 
-  const filtered = q
-    ? rows.filter(
-        (r) =>
-          r.employeeName.toLowerCase().includes(q) ||
-          r.employeeCode.toLowerCase().includes(q) ||
-          r.date.includes(q) ||
-          r.status.toLowerCase().includes(q)
-      )
-    : rows;
+    // Date-range filters (`from` / `to`) are applied in SQL.
+    const fromDate = url.searchParams.get("from") || "";
+    const toDate = url.searchParams.get("to") || "";
 
-  return NextResponse.json({ rows: filtered });
+    const where = combine([
+      containsSearch(params.q, [
+        employees.fullName,
+        employees.code,
+        employees.department,
+        attendanceLogs.date,
+        attendanceLogs.status,
+      ]),
+      params.filters.status ? exactFilter(attendanceLogs.status, params.filters.status) : undefined,
+      params.filters.mode ? exactFilter(attendanceLogs.mode, params.filters.mode) : undefined,
+      params.filters.date ? exactFilter(attendanceLogs.date, params.filters.date) : undefined,
+      fromDate ? gte(attendanceLogs.date, fromDate) : undefined,
+      toDate ? lte(attendanceLogs.date, toDate) : undefined,
+    ]);
+
+    const sortColumn =
+      params.sortKey === "employeeName"
+        ? employees.fullName
+        : params.sortKey === "status"
+          ? attendanceLogs.status
+          : params.sortKey === "lateMinutes"
+            ? attendanceLogs.lateMinutes
+            : params.sortKey === "date"
+              ? attendanceLogs.date
+              : attendanceLogs.id;
+
+    const [rows, totalRows] = await Promise.all([
+      db
+        .select({
+          id: attendanceLogs.id,
+          employeeId: attendanceLogs.employeeId,
+          employeeName: employees.fullName,
+          employeeCode: employees.code,
+          department: employees.department,
+          empTimeIn: employees.timeIn,
+          empTimeOut: employees.timeOut,
+          date: attendanceLogs.date,
+          status: attendanceLogs.status,
+          officeTimeIn: attendanceLogs.officeTimeIn,
+          officeTimeOut: attendanceLogs.officeTimeOut,
+          checkIn: attendanceLogs.checkIn,
+          checkOut: attendanceLogs.checkOut,
+          lateMinutes: attendanceLogs.lateMinutes,
+          mode: attendanceLogs.mode,
+          remarks: attendanceLogs.remarks,
+        })
+        .from(attendanceLogs)
+        .innerJoin(employees, eq(attendanceLogs.employeeId, employees.id))
+        .where(where)
+        .orderBy(orderByColumn(sortColumn, params.sortDir))
+        .limit(limit)
+        .offset(offset),
+      db
+        .select({ value: count() })
+        .from(attendanceLogs)
+        .innerJoin(employees, eq(attendanceLogs.employeeId, employees.id))
+        .where(where),
+    ]);
+
+    return NextResponse.json(
+      buildListResult(rows, Number(totalRows[0]?.value ?? 0), params)
+    );
+  } catch (err) {
+    console.error("GET attendance error:", err);
+    return NextResponse.json(
+      { error: toUserMessage(err, "Failed to fetch attendance logs.") },
+      { status: 500 }
+    );
+  }
 }
 
 export async function POST(req: NextRequest) {
@@ -66,8 +125,9 @@ export async function POST(req: NextRequest) {
     for (const r of body.importRows) {
       const empId = Number(r.employeeId);
       const [emp] = await db.select().from(employees).where(eq(employees.id, empId)).limit(1);
-      const officeIn = emp?.timeIn || "09:00";
-      const officeOut = emp?.timeOut || "17:00";
+      // An uploaded file may carry its own office timings; fall back to the employee.
+      const officeIn = String(r.officeTimeIn || emp?.timeIn || "09:00");
+      const officeOut = String(r.officeTimeOut || emp?.timeOut || "17:00");
       const clearTimes = r.status === "Absent" || r.status === "Leave";
       const checkIn = clearTimes ? "" : r.checkIn || "";
       const checkOut = clearTimes ? "" : r.checkOut || "";

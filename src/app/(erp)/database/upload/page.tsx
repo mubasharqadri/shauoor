@@ -1,147 +1,96 @@
 "use client";
 
-import React, { useState } from "react";
-import * as XLSX from "xlsx";
+import React, { useMemo, useState } from "react";
 import ErpShell from "@/components/ErpShell";
+import ImportModal from "@/components/ImportModal";
 import { useToast } from "@/components/Providers";
+import { readSpreadsheetObjects } from "@/lib/spreadsheet";
 import { downloadCSV, type ExportColumn } from "@/lib/exports";
-import { Download, Upload, CheckCircle2 } from "lucide-react";
+import {
+  Download,
+  Loader2,
+  Upload,
+  CheckCircle2,
+  FileSpreadsheet,
+  MapPin,
+  BookOpen,
+} from "lucide-react";
+import { readJson } from "@/lib/http";
+import { buildTemplateColumns, useTableColumns } from "@/hooks/use-table-columns";
+import {
+  GEO_TEMPLATES,
+  VOUCHER_IMPORT_COLUMNS,
+  VOUCHER_IMPORT_SAMPLE,
+  VOUCHER_IMPORT_SAMPLE_CREDIT,
+  isGeoTarget,
+} from "@/lib/geo-templates";
 
-const TARGETS: Array<{
-  key: string;
-  label: string;
-  columns: ExportColumn[];
-  sample: Record<string, unknown>;
-}> = [
-  {
-    key: "donors",
-    label: "Donors",
-    columns: [
-      { key: "name", label: "Name" },
-      { key: "donorType", label: "Donor Type" },
-      { key: "mobile", label: "Mobile" },
-      { key: "email", label: "Email" },
-      { key: "membershipNo", label: "Membership No" },
-    ],
-    sample: { name: "Ali Raza", donorType: "Individual", mobile: "0300-1234567", email: "ali@mail.pk", membershipNo: "DNR-0101" },
-  },
-  {
-    key: "donees",
-    label: "Donees",
-    columns: [
-      { key: "name", label: "Name" },
-      { key: "doneeType", label: "Donee Type" },
-      { key: "category", label: "Category" },
-      { key: "problemType", label: "Problem Type" },
-      { key: "phone", label: "Phone" },
-    ],
-    sample: { name: "Kausar Bibi", doneeType: "Family", category: "Widow", problemType: "Poverty", phone: "0301-9988776" },
-  },
-  {
-    key: "employees",
-    label: "Employees",
-    columns: [
-      { key: "code", label: "Code" },
-      { key: "fullName", label: "Full Name" },
-      { key: "designation", label: "Designation" },
-      { key: "department", label: "Department" },
-      { key: "salary", label: "Salary" },
-    ],
-    sample: { code: "EMP-050", fullName: "Salman Khan", designation: "Coordinator", department: "Field Operations", salary: 65000 },
-  },
-  {
-    key: "accounts",
-    label: "Chart of Accounts",
-    columns: [
-      { key: "code", label: "Code" },
-      { key: "name", label: "Name" },
-      { key: "type", label: "Type" },
-      { key: "openingBalance", label: "Opening Balance" },
-    ],
-    sample: { code: "5400", name: "Winter Relief Expense", type: "Expense", openingBalance: 0 },
-  },
-  {
-    key: "costCenters",
-    label: "Cost Centers",
-    columns: [
-      { key: "code", label: "Code" },
-      { key: "name", label: "Name" },
-      { key: "description", label: "Description" },
-    ],
-    sample: { code: "CC-WIN", name: "Winter Relief", description: "Blankets & heating" },
-  },
-  {
-    key: "countries",
-    label: "Countries",
-    columns: [
-      { key: "name", label: "Name" },
-      { key: "isoCode", label: "ISO Code" },
-      { key: "phoneCode", label: "Phone Code" },
-    ],
-    sample: { name: "United Arab Emirates", isoCode: "AE", phoneCode: "+971" },
-  },
-  {
-    key: "cities",
-    label: "Cities",
-    columns: [
-      { key: "name", label: "City Name" },
-      { key: "districtId", label: "District ID" },
-    ],
-    sample: { name: "Multan", districtId: 1 },
-  },
-  {
-    key: "campaigns",
-    label: "Campaigns",
-    columns: [
-      { key: "name", label: "Campaign Name" },
-      { key: "type", label: "Type" },
-      { key: "status", label: "Status" },
-      { key: "targetAmount", label: "Target Amount" },
-    ],
-    sample: { name: "Eid Gift Drive", type: "Social", status: "Planned", targetAmount: 400000 },
-  },
-  {
-    key: "leads",
-    label: "CRM Leads",
-    columns: [
-      { key: "name", label: "Lead Name" },
-      { key: "phone", label: "Phone" },
-      { key: "email", label: "Email" },
-      { key: "source", label: "Source" },
-      { key: "stage", label: "Stage" },
-    ],
-    sample: { name: "Zeeshan Malik", phone: "0321-5544332", email: "zeeshan@mail.pk", source: "Website", stage: "New" },
-  },
+/**
+ * Every bulk import in one place:
+ *  · table targets (template = every column of the table),
+ *  · the five geography targets (parent by **name**, e.g. “Lahore, Punjab”),
+ *  · line-based accounting vouchers (rows sharing a voucher no. form one voucher).
+ */
+
+const TABLE_TARGETS = [
+  { key: "donors", label: "Donors" },
+  { key: "donees", label: "Donees" },
+  { key: "employees", label: "Employees" },
+  { key: "accounts", label: "Chart of Accounts" },
+  { key: "costCenters", label: "Cost Centers" },
+  { key: "campaigns", label: "Campaigns" },
+  { key: "leads", label: "CRM Leads" },
 ];
+
+const GEO_TARGET_KEYS = ["countries", "provinces", "districts", "cities", "areas"] as const;
 
 export default function DatabaseBulkUploadPage() {
   const { toast } = useToast();
-  const [targetKey, setTargetKey] = useState(TARGETS[0].key);
+  const [targetKey, setTargetKey] = useState(TABLE_TARGETS[0].key);
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [lastReport, setLastReport] = useState<{
+    label: string;
+    count: number;
+    skipped: number;
+    failed: Array<{ row: number; reason: string }>;
+  } | null>(null);
+  const [voucherOpen, setVoucherOpen] = useState(false);
 
-  const target = TARGETS.find((t) => t.key === targetKey)!;
+  const target = TABLE_TARGETS.find((t) => t.key === targetKey) ?? TABLE_TARGETS[0];
 
-  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Table targets: template straight from the schema registry.
+  const { columns: schemaColumns, sampleRow, isLoading: schemaLoading } =
+    useTableColumns(targetKey);
+  const columns: ExportColumn[] = useMemo(
+    () => buildTemplateColumns(schemaColumns),
+    [schemaColumns]
+  );
+
+  const handleFile = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    templateColumns: ExportColumn[]
+  ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array" });
-    const raw = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[wb.SheetNames[0]]);
-    const labelMap = new Map<string, string>();
-    target.columns.forEach((c) => {
-      labelMap.set(c.label.toLowerCase(), c.key);
-      labelMap.set(c.key.toLowerCase(), c.key);
-    });
-    setRows(
-      raw.map((r) => {
-        const out: Record<string, unknown> = {};
-        Object.entries(r).forEach(([k, v]) => {
-          out[labelMap.get(k.trim().toLowerCase()) || k] = v;
-        });
-        return out;
-      })
-    );
+    try {
+      if (templateColumns.length === 0) {
+        toast("Column list is still loading, please try again in a moment.", "error");
+        return;
+      }
+      const mapped = await readSpreadsheetObjects(file, templateColumns);
+      if (mapped.length === 0) {
+        toast("No data rows found. The first row must contain column headers.", "error");
+        setRows([]);
+        return;
+      }
+      setRows(mapped);
+    } catch (err) {
+      setRows([]);
+      toast(err instanceof Error ? err.message : "Could not read the selected file.", "error");
+    } finally {
+      e.target.value = "";
+    }
   };
 
   const handleUpload = async () => {
@@ -153,9 +102,18 @@ export default function DatabaseBulkUploadPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ target: targetKey, rows }),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Import failed");
-      toast(`Uploaded ${json.count} records into ${target.label}!`);
+      toast(
+        `Uploaded ${json.count} records into ${target.label}!` +
+          (json.skipped ? ` · ${json.skipped} skipped` : "")
+      );
+      setLastReport({
+        label: target.label,
+        count: Number(json.count ?? 0),
+        skipped: Number(json.skipped ?? 0),
+        failed: Array.isArray(json.failed) ? json.failed : [],
+      });
       setRows([]);
     } catch (err) {
       toast((err as Error).message, "error");
@@ -164,55 +122,126 @@ export default function DatabaseBulkUploadPage() {
     }
   };
 
+  const geoFile = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    geoKey: (typeof GEO_TARGET_KEYS)[number]
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const template = GEO_TEMPLATES[geoKey];
+    try {
+      const mapped = await readSpreadsheetObjects(file, template.columns);
+      if (mapped.length === 0) {
+        toast("No data rows found. The first row must contain column headers.", "error");
+        return;
+      }
+      setUploading(true);
+      const res = await fetch("/api/database/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ target: geoKey, rows: mapped }),
+      });
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Import failed");
+      toast(
+        `Uploaded ${json.count} ${template.label.toLowerCase()}` +
+          (json.skipped ? ` · ${json.skipped} skipped` : "")
+      );
+      setLastReport({
+        label: template.label,
+        count: Number(json.count ?? 0),
+        skipped: Number(json.skipped ?? 0),
+        failed: Array.isArray(json.failed) ? json.failed : [],
+      });
+    } catch (err) {
+      toast((err as Error).message, "error");
+    } finally {
+      setUploading(false);
+      e.target.value = "";
+    }
+  };
+
   return (
     <ErpShell
       title="Bulk Database Upload"
-      subtitle="9 import targets with CSV template download, client preview & validated batch upload"
+      subtitle="Everything in one place: master-data tables, the five geography levels and accounting vouchers — each with its CSV template"
     >
       <div className="space-y-6">
-        <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 gap-2">
-          {TARGETS.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => {
-                setTargetKey(t.key);
-                setRows([]);
-              }}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${
-                targetKey === t.key
-                  ? "bg-emerald-800 text-white border-emerald-800"
-                  : "bg-white text-slate-700 border-slate-200 hover:border-emerald-300"
-              }`}
-            >
-              {t.label}
+        {lastReport && (
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold">
+              <CheckCircle2 className="w-4 h-4" /> {lastReport.label}: {lastReport.count} inserted,{" "}
+              {lastReport.skipped} skipped
+              {lastReport.failed.length > 0 ? ` — first issue: ${lastReport.failed[0].reason}` : ""}
+            </span>
+            <button onClick={() => setLastReport(null)} className="underline font-semibold">
+              Dismiss
             </button>
-          ))}
-        </div>
+          </div>
+        )}
 
-        <div className="bg-white rounded-2xl border border-slate-200 p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        {/* -------------------------- master data -------------------------- */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+          <div className="flex items-center gap-2">
+            <BookOpen className="w-4 h-4 text-emerald-800" />
+            <h2 className="text-sm font-bold text-slate-900">Master data tables</h2>
+          </div>
+
+          <div className="grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+            {TABLE_TARGETS.map((t) => (
+              <button
+                key={t.key}
+                onClick={() => {
+                  setTargetKey(t.key);
+                  setRows([]);
+                }}
+                className={`px-3 py-2 rounded-xl text-xs font-bold border transition ${
+                  targetKey === t.key
+                    ? "bg-emerald-800 text-white border-emerald-800"
+                    : "bg-white text-slate-700 border-slate-200 hover:border-emerald-300"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
             <div>
-              <h2 className="font-bold text-slate-900">Import Target: {target.label}</h2>
+              <h3 className="font-bold text-slate-900">Import target: {target.label}</h3>
               <p className="text-xs text-slate-500">
-                Download CSV template, populate rows, preview & commit to PostgreSQL
+                {columns.length
+                  ? `Template and preview contain all ${columns.length} columns of ${target.label}.`
+                  : "Download the CSV template, populate rows, preview & commit to PostgreSQL."}
               </p>
             </div>
             <button
               onClick={() =>
-                downloadCSV(`${target.key}-template`, target.columns, [target.sample])
+                downloadCSV(`${target.key}-template`, columns, columns.length ? [sampleRow] : [])
               }
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold hover:bg-slate-100"
+              disabled={columns.length === 0}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold hover:bg-slate-100 disabled:opacity-60"
             >
-              <Download className="w-4 h-4" /> Download CSV Template
+              <Download className="w-4 h-4" />
+              {schemaLoading ? "Loading columns…" : `Download CSV template (${columns.length} columns)`}
             </button>
           </div>
 
-          <label className="block border-2 border-dashed border-emerald-300 rounded-2xl p-8 text-center cursor-pointer hover:bg-emerald-50/40">
-            <Upload className="w-7 h-7 text-emerald-700 mx-auto mb-2" />
+          <label className="block border-2 border-dashed border-emerald-300 rounded-2xl p-6 text-center cursor-pointer hover:bg-emerald-50/40">
+            {schemaLoading ? (
+              <Loader2 className="w-7 h-7 text-emerald-700 mx-auto mb-2 animate-spin" />
+            ) : (
+              <Upload className="w-7 h-7 text-emerald-700 mx-auto mb-2" />
+            )}
             <div className="text-sm font-bold text-slate-800">
               Select CSV or Excel (.xlsx) file for {target.label}
             </div>
-            <input type="file" accept=".csv,.xlsx,.xls" onChange={handleFile} className="hidden" />
+            <input
+              type="file"
+              accept=".csv,.xlsx"
+              onChange={(e) => handleFile(e, columns)}
+              className="hidden"
+            />
           </label>
 
           {rows.length > 0 && (
@@ -224,25 +253,29 @@ export default function DatabaseBulkUploadPage() {
                 <button
                   onClick={handleUpload}
                   disabled={uploading}
-                  className="px-5 py-2 rounded-xl bg-emerald-800 text-white text-xs font-bold hover:bg-emerald-900"
+                  className="px-5 py-2 rounded-xl bg-emerald-800 text-white text-xs font-bold hover:bg-emerald-900 disabled:opacity-60"
                 >
-                  {uploading ? "Uploading..." : `Commit ${rows.length} Row(s)`}
+                  {uploading ? "Uploading..." : `Commit ${rows.length} row(s)`}
                 </button>
               </div>
               <div className="overflow-x-auto border rounded-xl max-h-64">
                 <table className="w-full text-xs text-left">
                   <thead className="bg-slate-50 border-b">
                     <tr>
-                      {target.columns.map((c) => (
-                        <th key={c.key} className="px-3 py-2">{c.label}</th>
+                      {columns.map((c) => (
+                        <th key={c.key} className="px-3 py-2 whitespace-nowrap">
+                          {c.label}
+                        </th>
                       ))}
                     </tr>
                   </thead>
                   <tbody className="divide-y">
                     {rows.slice(0, 15).map((r, i) => (
                       <tr key={i}>
-                        {target.columns.map((c) => (
-                          <td key={c.key} className="px-3 py-1.5">{String(r[c.key] ?? "")}</td>
+                        {columns.map((c) => (
+                          <td key={c.key} className="px-3 py-1.5 whitespace-nowrap">
+                            {String(r[c.key] ?? "")}
+                          </td>
                         ))}
                       </tr>
                     ))}
@@ -252,7 +285,110 @@ export default function DatabaseBulkUploadPage() {
             </div>
           )}
         </div>
+
+        {/* --------------------------- geography --------------------------- */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+          <div className="flex items-center gap-2">
+            <MapPin className="w-4 h-4 text-emerald-800" />
+            <h2 className="text-sm font-bold text-slate-900">
+              Locations — Countries → Provinces → Districts → Cities → Areas
+            </h2>
+          </div>
+          <p className="text-xs text-slate-500">
+            Each template takes the parent as a <span className="font-semibold">name</span> (e.g.
+            “Lahore, Punjab”); existing rows are skipped, so a file can be re-uploaded safely.
+            Upload level by level — countries first, then provinces, and so on.
+          </p>
+
+          <div className="grid sm:grid-cols-2 xl:grid-cols-5 gap-3">
+            {GEO_TARGET_KEYS.map((key) => {
+              const template = GEO_TEMPLATES[key];
+              return (
+                <div
+                  key={key}
+                  className="rounded-xl border border-slate-200 p-3 space-y-2 flex flex-col"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold text-slate-900">{template.label}</h3>
+                    <span className="text-[10px] text-slate-500">
+                      {template.columns.length} col.
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-500 leading-snug flex-1">{template.hint}</p>
+                  <button
+                    onClick={() =>
+                      downloadCSV(`${key}-template`, template.columns, [template.sampleRow])
+                    }
+                    className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-bold hover:bg-slate-100"
+                  >
+                    <Download className="w-3 h-3" /> Template
+                  </button>
+                  <label className="inline-flex items-center justify-center gap-1 rounded-lg bg-emerald-800 px-2 py-1 text-[11px] font-bold text-white cursor-pointer hover:bg-emerald-900">
+                    <Upload className="w-3 h-3" /> Upload CSV
+                    <input
+                      type="file"
+                      accept=".csv,.xlsx"
+                      onChange={(e) => geoFile(e, key)}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* ---------------------------- vouchers --------------------------- */}
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <FileSpreadsheet className="w-4 h-4 text-emerald-800" />
+            <h2 className="text-sm font-bold text-slate-900">Accounting vouchers</h2>
+          </div>
+          <p className="text-xs text-slate-500">
+            One row per voucher <span className="font-semibold">line</span>; rows sharing a voucher
+            number become one voucher. Leave the number empty to let the system allocate the next
+            one for that type. Every voucher is validated for balance before it is posted.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              onClick={() =>
+                downloadCSV("vouchers-template", VOUCHER_IMPORT_COLUMNS, [
+                  VOUCHER_IMPORT_SAMPLE,
+                  VOUCHER_IMPORT_SAMPLE_CREDIT,
+                ])
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold hover:bg-slate-100"
+            >
+              <Download className="w-4 h-4" /> Download voucher CSV template
+            </button>
+            <button
+              onClick={() => setVoucherOpen(true)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-800 text-white text-xs font-bold hover:bg-emerald-900"
+            >
+              <Upload className="w-4 h-4" /> Upload voucher CSV
+            </button>
+          </div>
+        </div>
       </div>
+
+      <ImportModal
+        open={voucherOpen}
+        onClose={() => setVoucherOpen(false)}
+        title="Accounting vouchers"
+        hint="One row per line. Rows sharing a voucher no. are grouped into a single balanced voucher; leave it blank for auto-numbering."
+        templateColumns={VOUCHER_IMPORT_COLUMNS}
+        sampleRow={VOUCHER_IMPORT_SAMPLE}
+        onUpload={async (importRows) => {
+          const res = await fetch("/api/accounting/vouchers", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ importRows }),
+          });
+          const json = await readJson(res);
+          if (!res.ok) throw new Error(json.error || "Voucher import failed");
+          toast(`Imported ${json.rows?.length ?? 1} balanced voucher(s)`);
+        }}
+      />
     </ErpShell>
   );
 }

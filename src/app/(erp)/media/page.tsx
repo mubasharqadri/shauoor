@@ -6,6 +6,9 @@ import ErpShell from "@/components/ErpShell";
 import { useToast } from "@/components/Providers";
 import { MEDIA_LINK_TYPES } from "@/lib/options";
 import { Plus, Trash2, Upload, X } from "lucide-react";
+import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
 
 export default function MediaLibraryPage() {
   const { toast } = useToast();
@@ -35,7 +38,7 @@ export default function MediaLibraryPage() {
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await readJson(res);
       if (res.ok && json.url) {
         setForm((p) => ({
           ...p,
@@ -50,6 +53,8 @@ export default function MediaLibraryPage() {
     }
   };
 
+  const [savedMedia, setSavedMedia] = useState<Record<string, unknown> | null>(null);
+
   const createMut = useMutation({
     mutationFn: async () => {
       const res = await fetch("/api/media", {
@@ -57,16 +62,27 @@ export default function MediaLibraryPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      if (!res.ok) throw new Error("Failed to save media");
+      const json = await readJson(res);
+      if (!res.ok) throw new Error(json.error || "Failed to save media");
+      return json;
     },
-    onSuccess: () => {
+    onSuccess: (json) => {
       qc.invalidateQueries({ queryKey: ["media-library"] });
       toast("Media asset saved");
-      setModalOpen(false);
+      // Stay in the form: show print / new actions for the saved asset.
+      setSavedMedia((json?.row as Record<string, unknown>) ?? { ...form });
     },
   });
 
   const rows = data?.rows || [];
+  const savedIndex = savedMedia
+    ? rows.findIndex((row: { id: number }) => row.id === Number(savedMedia.id))
+    : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
 
   return (
     <ErpShell
@@ -91,7 +107,7 @@ export default function MediaLibraryPage() {
                 {m.mediaType === "video" ? (
                   <video src={m.url} controls className="h-44 w-full object-cover bg-black" />
                 ) : (
-                  <img src={m.url} alt={m.title} className="h-44 w-full object-cover" />
+                  <AppImage src={m.url} alt={m.title} className="h-44 w-full object-cover" />
                 )}
                 <div className="p-3.5 space-y-1 text-xs">
                   <span className="inline-block px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 font-bold text-[10px]">
@@ -125,12 +141,56 @@ export default function MediaLibraryPage() {
               e.preventDefault();
               createMut.mutate();
             }}
-            className="bg-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-md w-full p-5 space-y-3 shadow-xl"
           >
             <div className="flex justify-between items-center">
               <h3 className="font-bold text-slate-900">Upload or Link Field Media</h3>
-              <button type="button" onClick={() => setModalOpen(false)}><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSavedMedia(null);
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
+
+            {savedMedia && (
+              <EntrySuccessActions
+                title={`Media ${String(savedMedia.title ?? "")}`}
+                summary={`Media saved · ${String(savedMedia.mediaType ?? "image")}`}
+                fields={[
+                  { label: "Title", value: String(savedMedia.title ?? "") },
+                  { label: "Type", value: String(savedMedia.mediaType ?? "") },
+                  { label: "Linked To", value: `${String(savedMedia.linkType ?? "")} ${String(savedMedia.linkId ?? "")}`.trim() || "-" },
+                  { label: "Caption", value: String(savedMedia.caption ?? "") },
+                  { label: "URL", value: String(savedMedia.url ?? "") },
+                ]}
+                onNew={() => {
+                  setSavedMedia(null);
+                  setForm({ ...form, title: "", caption: "", url: "" });
+                }}
+                onClose={() => {
+                  setModalOpen(false);
+                  setSavedMedia(null);
+                }}
+                onPrev={
+                  nav.previous
+                    ? () => setSavedMedia(nav.previous as unknown as Record<string, unknown>)
+                    : undefined
+                }
+                onNext={
+                  nav.next
+                    ? () => setSavedMedia(nav.next as unknown as Record<string, unknown>)
+                    : undefined
+                }
+                hasPrev={Boolean(nav.previous)}
+                hasNext={Boolean(nav.next)}
+                position={nav.position}
+                busy={createMut.isPending}
+              />
+            )}
             <label className="flex items-center justify-center gap-2 border-2 border-dashed border-emerald-300 rounded-xl p-4 cursor-pointer text-xs font-semibold text-emerald-800">
               <Upload className="w-4 h-4" />
               {uploading ? "Uploading..." : "Upload Photo/Video File"}

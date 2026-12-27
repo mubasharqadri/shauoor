@@ -4,77 +4,243 @@ import {
   disbursementBatches,
   disbursementLines,
   costCenters,
+  donors,
 } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
-import { desc, eq } from "drizzle-orm";
+import { asc, count, desc, eq, inArray, like, sql } from "drizzle-orm";
+import {
+  buildListResult,
+  combine,
+  containsSearch,
+  exactFilter,
+  orderByColumn,
+  pageWindow,
+  parseListParams,
+} from "@/lib/list-query";
+import { toUserMessage } from "@/lib/api-errors";
+import {
+  resolveDisbursementLines,
+  type DisbursementLineInput,
+} from "@/lib/disbursements";
 
-async function nextBatchNo() {
-  const year = new Date().getFullYear();
-  const prefix = `DISB-${year}-`;
-  const all = await db
-    .select({ batchNo: disbursementBatches.batchNo })
+/**
+ * Next batch number for the current year.
+ * Resolved with a single aggregate query (not by loading every batch), and the
+ * unique index on batch_no plus the retry in POST guarantees no duplicates
+ * even when two users generate a batch at the same moment.
+ */
+async function nextBatchNo(): Promise<string> {
+  const prefix = `DISB-${new Date().getFullYear()}-`;
+  const [row] = await db
+    .select({
+      maxSeq: sql<string | null>`max(nullif(regexp_replace(${disbursementBatches.batchNo}, '^.*-', ''), '')::int)`,
+    })
     .from(disbursementBatches)
-    .orderBy(desc(disbursementBatches.id));
-  let maxSeq = 0;
-  for (const r of all) {
-    if (r.batchNo.startsWith(prefix)) {
-      const n = parseInt(r.batchNo.slice(prefix.length), 10);
-      if (n > maxSeq) maxSeq = n;
-    }
-  }
-  return `${prefix}${String(maxSeq + 1).padStart(4, "0")}`;
+    .where(like(disbursementBatches.batchNo, `${prefix}%`));
+
+  const nextSeq = Number(row?.maxSeq ?? 0) + 1;
+  return `${prefix}${String(nextSeq).padStart(4, "0")}`;
 }
 
 export async function GET(req: NextRequest) {
   const auth = await requireAccess("disbursements", "view");
   if ("error" in auth) return auth.error;
 
-  const q = (new URL(req.url).searchParams.get("q") || "").trim().toLowerCase();
+  try {
+    const url = new URL(req.url);
+    const params = parseListParams(url, {
+      defaultPageSize: 25,
+      allowedSorts: ["id", "batchNo", "batchDate", "totalAmount", "status"],
+      defaultSort: "id",
+      defaultDir: "desc",
+      allowedFilters: ["status", "costCenterId"],
+    });
 
-  const batches = await db
-    .select({
-      id: disbursementBatches.id,
-      batchNo: disbursementBatches.batchNo,
-      title: disbursementBatches.title,
-      batchDate: disbursementBatches.batchDate,
-      costCenterId: disbursementBatches.costCenterId,
-      programName: costCenters.name,
-      voucherType: disbursementBatches.voucherType,
-      voucherId: disbursementBatches.voucherId,
-      voucherNo: disbursementBatches.voucherNo,
-      totalAmount: disbursementBatches.totalAmount,
-      notes: disbursementBatches.notes,
-      status: disbursementBatches.status,
-      generatedBy: disbursementBatches.generatedBy,
-      generatedAt: disbursementBatches.generatedAt,
-      approvedBy: disbursementBatches.approvedBy,
-      approvedAt: disbursementBatches.approvedAt,
-      proceededBy: disbursementBatches.proceededBy,
-      proceededAt: disbursementBatches.proceededAt,
+    const where = combine([
+      containsSearch(params.q, [
+        disbursementBatches.batchNo,
+        disbursementBatches.title,
+        costCenters.name,
+        disbursementBatches.status,
+        disbursementBatches.voucherNo,
+      ]),
+      params.filters.status
+        ? exactFilter(disbursementBatches.status, params.filters.status)
+        : undefined,
+      params.filters.costCenterId
+        ? exactFilter(disbursementBatches.costCenterId, params.filters.costCenterId)
+        : undefined,
+    ]);
+
+    const sortColumn =
+      params.sortKey === "batchNo"
+        ? disbursementBatches.batchNo
+        : params.sortKey === "batchDate"
+          ? disbursementBatches.batchDate
+          : params.sortKey === "totalAmount"
+            ? disbursementBatches.totalAmount
+            : params.sortKey === "status"
+              ? disbursementBatches.status
+              : disbursementBatches.id;
+
+    const { limit, offset } = pageWindow(params);
+
+    const [pageRows, totalRows] = await Promise.all([
+      db
+        .select({
+          id: disbursementBatches.id,
+          batchNo: disbursementBatches.batchNo,
+          title: disbursementBatches.title,
+          batchDate: disbursementBatches.batchDate,
+          costCenterId: disbursementBatches.costCenterId,
+          programName: costCenters.name,
+          voucherType: disbursementBatches.voucherType,
+          voucherId: disbursementBatches.voucherId,
+          voucherNo: disbursementBatches.voucherNo,
+          totalAmount: disbursementBatches.totalAmount,
+          notes: disbursementBatches.notes,
+          status: disbursementBatches.status,
+          generatedBy: disbursementBatches.generatedBy,
+          generatedAt: disbursementBatches.generatedAt,
+          approvedBy: disbursementBatches.approvedBy,
+          approvedAt: disbursementBatches.approvedAt,
+          proceededBy: disbursementBatches.proceededBy,
+          proceededAt: disbursementBatches.proceededAt,
+        })
+        .from(disbursementBatches)
+        .leftJoin(costCenters, eq(disbursementBatches.costCenterId, costCenters.id))
+        .where(where)
+        .orderBy(orderByColumn(sortColumn, params.sortDir))
+        .limit(limit)
+        .offset(offset),
+      db
+        .select({ value: count() })
+        .from(disbursementBatches)
+        .leftJoin(costCenters, eq(disbursementBatches.costCenterId, costCenters.id))
+        .where(where),
+    ]);
+
+    const batchIds = pageRows.map((row) => row.id);
+    const lines =
+      batchIds.length > 0
+        ? await db
+            .select({
+              line: disbursementLines,
+              donorPhone: donors.mobile,
+              donorEmail: donors.email,
+              donorMembershipNo: donors.membershipNo,
+            })
+            .from(disbursementLines)
+            .leftJoin(donors, eq(disbursementLines.donorId, donors.id))
+            .where(inArray(disbursementLines.batchId, batchIds))
+            .orderBy(asc(disbursementLines.id))
+        : [];
+
+    const flattened = lines.map((row) => ({
+      ...row.line,
+      donorPhone: row.donorPhone ?? "",
+      donorEmail: row.donorEmail ?? "",
+      donorMembershipNo: row.donorMembershipNo ?? "",
+    }));
+
+    const linesByBatch = new Map<number, typeof flattened>();
+    for (const line of flattened) {
+      const list = linesByBatch.get(line.batchId) ?? [];
+      list.push(line);
+      linesByBatch.set(line.batchId, list);
+    }
+
+    const enriched = pageRows.map((batch) => ({
+      ...batch,
+      lines: linesByBatch.get(batch.id) ?? [],
+    }));
+
+    return NextResponse.json(
+      buildListResult(enriched, Number(totalRows[0]?.value ?? 0), params)
+    );
+  } catch (err) {
+    console.error("GET disbursements error:", err);
+    return NextResponse.json(
+      { error: toUserMessage(err, "Failed to fetch disbursement batches.") },
+      { status: 500 }
+    );
+  }
+}
+
+/**
+ * Creates a disbursement batch (header + lines) from already-resolved lines.
+ * Shares the insert logic between the manual editor and the CSV importer.
+ */
+async function insertBatch(input: {
+  title: string;
+  batchDate: string;
+  voucherType: string;
+  costCenterId: number | null;
+  notes: string;
+  lines: Array<{
+    receiptId?: number | null;
+    receiptNo?: string;
+    receiptDate?: string;
+    donorId?: number | null;
+    donorName?: string;
+    doneeId?: number | null;
+    doneeName?: string;
+    doneeCategory?: string;
+    paidAmount?: number | string;
+    programName?: string;
+    remarks?: string;
+    instrumentNo?: string;
+    instrumentDate?: string;
+  }>;
+  createdBy: string;
+}) {
+  const totalAmount = input.lines.reduce(
+    (sum, line) => sum + Number(line.paidAmount || 0),
+    0
+  );
+  const batchNo = await nextBatchNo();
+
+  const [created] = await db
+    .insert(disbursementBatches)
+    .values({
+      batchNo,
+      title: input.title,
+      batchDate: input.batchDate,
+      costCenterId: input.costCenterId,
+      voucherType: input.voucherType,
+      totalAmount: totalAmount.toFixed(2),
+      notes: input.notes,
+      status: "draft",
+      generatedBy: input.createdBy,
+      generatedAt: new Date(),
     })
-    .from(disbursementBatches)
-    .leftJoin(costCenters, eq(disbursementBatches.costCenterId, costCenters.id))
-    .orderBy(desc(disbursementBatches.id));
+    .returning();
 
-  const lines = await db.select().from(disbursementLines);
-
-  let enriched = batches.map((b) => ({
-    ...b,
-    lines: lines.filter((l) => l.batchId === b.id),
-  }));
-
-  if (q) {
-    enriched = enriched.filter(
-      (b) =>
-        b.batchNo.toLowerCase().includes(q) ||
-        b.title.toLowerCase().includes(q) ||
-        (b.programName || "").toLowerCase().includes(q) ||
-        b.status.toLowerCase().includes(q)
+  if (input.lines.length > 0) {
+    await db.insert(disbursementLines).values(
+      input.lines.map((line, index) => ({
+        batchId: created.id,
+        receiptId: line.receiptId ? Number(line.receiptId) : null,
+        receiptNo: line.receiptNo || "",
+        receiptSerial: index + 1,
+        receiptDate: line.receiptDate || "",
+        donorId: line.donorId ? Number(line.donorId) : null,
+        donorName: line.donorName || "",
+        doneeId: line.doneeId ? Number(line.doneeId) : null,
+        doneeName: line.doneeName || "",
+        doneeCategory: line.doneeCategory || "",
+        costCenterId: input.costCenterId,
+        programName: line.programName || "",
+        instrumentNo: line.instrumentNo || "",
+        instrumentDate: line.instrumentDate || "",
+        paidAmount: Number(line.paidAmount || 0).toFixed(2),
+        remarks: line.remarks || "",
+      }))
     );
   }
 
-  return NextResponse.json({ rows: enriched });
+  return { created, totalAmount };
 }
 
 export async function POST(req: NextRequest) {
@@ -83,12 +249,95 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const inputLines = Array.isArray(body.lines) ? body.lines : [];
+
+    /* ------------------------------------------------------------------ *
+     * Bank-portal import: the file usually holds nothing but the beneficiary
+     * membership numbers. Each row is resolved to its donor **and** to that
+     * donor's donation receipt, so the batch is fully referenced on creation.
+     * ------------------------------------------------------------------ */
+    if (Array.isArray(body.importRows)) {
+      const importAuth = await requireAccess("disbursements", "import");
+      if ("error" in importAuth) return importAuth.error;
+
+      const rawRows = body.importRows as DisbursementLineInput[];
+      if (rawRows.length === 0) {
+        return NextResponse.json(
+          { error: "No rows found in the uploaded file." },
+          { status: 400 }
+        );
+      }
+
+      const resolved = await resolveDisbursementLines(rawRows);
+      if (resolved.lines.length === 0) {
+        return NextResponse.json(
+          {
+            error: `None of the uploaded membership numbers matched a donor. ${
+              resolved.unresolved[0]?.reason ?? ""
+            }`.trim(),
+          },
+          { status: 400 }
+        );
+      }
+
+      const batchDate =
+        String(body.batchDate || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
+      const { created, totalAmount } = await insertBatch({
+        title: String(body.title || `Bank portal payment ${batchDate}`),
+        batchDate,
+        voucherType: String(body.voucherType) === "BPV" ? "BPV" : "CPV",
+        costCenterId: body.costCenterId ? Number(body.costCenterId) : null,
+        notes: String(body.notes || "Imported from bank portal membership list"),
+        lines: resolved.lines,
+        createdBy: importAuth.user.fullName,
+      });
+
+      await logAudit({
+        userId: importAuth.user.userId,
+        userName: importAuth.user.fullName,
+        module: "disbursements",
+        action: "import",
+        recordId: String(created.id),
+        summary: `Imported ${resolved.lines.length} bank-portal member payment(s) into ${created.batchNo}`,
+      });
+
+      return NextResponse.json(
+        {
+          row: created,
+          count: resolved.lines.length,
+          totalAmount,
+          unresolved: resolved.unresolved,
+        },
+        { status: 201 }
+      );
+    }
+    let inputLines = Array.isArray(body.lines) ? body.lines : [];
     if (inputLines.length === 0) {
       return NextResponse.json(
         { error: "Please add at least one disbursement line." },
         { status: 400 }
       );
+    }
+
+    // Lines may be entered by membership number only — resolve them to the
+    // donor and that donor's receipt before they are stored.
+    if (
+      inputLines.some(
+        (line: DisbursementLineInput) =>
+          !line.donorId && (line.membershipNo || line.cnic)
+      )
+    ) {
+      const resolved = await resolveDisbursementLines(inputLines);
+      if (resolved.lines.length === 0) {
+        return NextResponse.json(
+          {
+            error: `No membership number matched a donor. ${
+              resolved.unresolved[0]?.reason ?? ""
+            }`.trim(),
+          },
+          { status: 400 }
+        );
+      }
+      inputLines = resolved.lines;
     }
 
     const totalAmount = inputLines.reduce(

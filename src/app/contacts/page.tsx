@@ -5,6 +5,7 @@ import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import { useToast } from "@/components/Providers";
 import { Mail, Phone, MapPin, Send, CheckCircle2 } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 export default function ContactsPage() {
   const { toast } = useToast();
@@ -27,7 +28,7 @@ export default function ContactsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed to send message");
       setSubmitted(true);
       toast("Your message has been saved! Our team will respond shortly.");

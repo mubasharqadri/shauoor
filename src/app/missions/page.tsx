@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import { MapPin, Users, Calendar, ArrowRight } from "lucide-react";
+import { readJson } from "@/lib/http";
 
 export default function PublicMissionsPage() {
   const { data, isLoading } = useQuery<{
@@ -28,7 +29,7 @@ export default function PublicMissionsPage() {
     queryKey: ["public-missions"],
     queryFn: async () => {
       const res = await fetch("/api/public/missions");
-      return res.json();
+      return readJson(res);
     },
   });
 

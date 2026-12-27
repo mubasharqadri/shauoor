@@ -1,13 +1,25 @@
 "use client";
 
 import React, { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
 import ExportButtons from "@/components/ExportButtons";
+import Pagination from "@/components/Pagination";
+import { useListQuery, useDebouncedValue } from "@/hooks/use-list-query";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
+interface AuditLogRow {
+  id: number;
+  createdAt: string;
+  userName: string;
+  module: string;
+  action: string;
+  recordId: string;
+  summary: string;
+  changes: Record<string, { old: unknown; new: unknown }>;
+}
+
 export default function AuditLogPage() {
-  const [filters, setFilters] = useState({
+  const [filterInputs, setFilterInputs] = useState({
     module: "",
     action: "",
     user: "",
@@ -17,17 +29,54 @@ export default function AuditLogPage() {
   });
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
 
-  const qs = new URLSearchParams();
-  Object.entries(filters).forEach(([k, v]) => {
-    if (v) qs.set(k, v);
+  // Debounce the free-text filters so each keystroke does not hit the server.
+  const settledFilters = useDebouncedValue(
+    JSON.stringify({
+      module: filterInputs.module,
+      action: filterInputs.action,
+      user: filterInputs.user,
+      recordId: filterInputs.recordId,
+    }),
+    300
+  );
+  const { module, action, user, recordId } = JSON.parse(settledFilters) as {
+    module: string;
+    action: string;
+    user: string;
+    recordId: string;
+  };
+
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    setPage,
+    setPageSize,
+    fetchAllRows,
+    refresh,
+  } = useListQuery<AuditLogRow>({
+    url: "/api/admin/audit",
+    pageSize: 50,
+    filters: {
+      module,
+      action,
+      user,
+      recordId,
+      from: filterInputs.from,
+      to: filterInputs.to,
+    },
   });
 
-  const { data, isLoading } = useQuery({
-    queryKey: ["audit-logs", filters],
-    queryFn: async () => (await fetch(`/api/admin/audit?${qs.toString()}`)).json(),
-  });
-
-  const rows = data?.rows || [];
+  /** Applies a filter change and jumps back to the first page. */
+  const updateFilter = (patch: Partial<typeof filterInputs>) => {
+    setFilterInputs((previous) => ({ ...previous, ...patch }));
+    setPage(1);
+  };
 
   return (
     <ErpShell
@@ -37,6 +86,7 @@ export default function AuditLogPage() {
         <ExportButtons
           title="Audit Compliance Log"
           filename="audit-log"
+          table="auditLogs"
           columns={[
             { key: "createdAt", label: "Timestamp" },
             { key: "userName", label: "User" },
@@ -46,21 +96,27 @@ export default function AuditLogPage() {
             { key: "summary", label: "Summary" },
           ]}
           rows={rows}
+          fetchRows={fetchAllRows}
         />
       }
     >
       <div className="space-y-4">
         <div className="bg-white rounded-2xl border border-slate-200 p-4 grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs">
-          <input placeholder="Module (e.g. donors)" value={filters.module} onChange={(e) => setFilters({ ...filters, module: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
-          <input placeholder="Action (create/update...)" value={filters.action} onChange={(e) => setFilters({ ...filters, action: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
-          <input placeholder="User Name" value={filters.user} onChange={(e) => setFilters({ ...filters, user: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
-          <input placeholder="Record ID" value={filters.recordId} onChange={(e) => setFilters({ ...filters, recordId: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
-          <input type="date" value={filters.from} onChange={(e) => setFilters({ ...filters, from: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
-          <input type="date" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
+          <input placeholder="Module (e.g. donors)" value={filterInputs.module} onChange={(e) => updateFilter({ module: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
+          <input placeholder="Action (create/update...)" value={filterInputs.action} onChange={(e) => updateFilter({ action: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
+          <input placeholder="User Name" value={filterInputs.user} onChange={(e) => updateFilter({ user: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
+          <input placeholder="Record ID" value={filterInputs.recordId} onChange={(e) => updateFilter({ recordId: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
+          <input type="date" value={filterInputs.from} onChange={(e) => updateFilter({ from: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
+          <input type="date" value={filterInputs.to} onChange={(e) => updateFilter({ to: e.target.value })} className="rounded-lg border px-2.5 py-1.5" />
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm">
-          {isLoading ? (
+          {error ? (
+            <div className="p-8 text-center text-sm text-rose-600">
+              {error}
+              <button onClick={refresh} className="ml-2 underline font-semibold">Retry</button>
+            </div>
+          ) : isLoading ? (
             <div className="p-8 text-center text-sm text-slate-500">Loading audit trail...</div>
           ) : (
             <div className="overflow-x-auto">
@@ -76,16 +132,7 @@ export default function AuditLogPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {rows.map((log: {
-                    id: number;
-                    createdAt: string;
-                    userName: string;
-                    module: string;
-                    action: string;
-                    recordId: string;
-                    summary: string;
-                    changes: Record<string, { old: unknown; new: unknown }>;
-                  }) => {
+                  {rows.map((log) => {
                     const hasDiff = log.changes && Object.keys(log.changes).length > 0;
                     return (
                       <React.Fragment key={log.id}>
@@ -136,6 +183,19 @@ export default function AuditLogPage() {
                 </tbody>
               </table>
             </div>
+          )}
+
+          {total > 0 && (
+            <Pagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              isLoading={isFetching}
+              itemLabel="audit entries"
+            />
           )}
         </div>
       </div>

@@ -6,7 +6,8 @@ import {
   voucherAnalyticalLines,
   costCenters,
 } from "@/db/schema";
-import { eq, asc } from "drizzle-orm";
+import { and, asc, eq, gte, lte, ne, sql } from "drizzle-orm";
+import { todayIso } from "./list-query";
 
 export interface AccountBalanceRow {
   accountId: number;
@@ -91,79 +92,157 @@ export interface FinancialStatementsResult {
   };
 }
 
+/** Rounds to 2 decimals, avoiding floating-point noise in report totals. */
+function round2(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function num(value: unknown): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/** Validates a `YYYY-MM-DD` query parameter, falling back to the default. */
+function normalizeDate(value: string | undefined, fallback: string): string {
+  if (!value) return fallback;
+  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : fallback;
+}
+
+type Movement = { debit: number; credit: number };
+
+/**
+ * Computes the full financial statement pack.
+ *
+ * All aggregation (opening balances, period movements, cost-centre splits and
+ * cash movements) happens inside PostgreSQL, so report time depends on the
+ * number of accounts rather than the number of voucher lines.
+ */
 export async function computeFinancials(
   fromDate?: string,
   toDate?: string
 ): Promise<FinancialStatementsResult> {
-  const from = fromDate || "2000-01-01";
-  const to = toDate || "2099-12-31";
+  const from = normalizeDate(fromDate, "2000-01-01");
+  const to = normalizeDate(toDate, todayIso());
 
-  const allAccounts = await db.select().from(accounts).orderBy(asc(accounts.code));
-  const allCostCenters = await db
-    .select()
-    .from(costCenters)
-    .orderBy(asc(costCenters.code));
+  const [allAccounts, allCostCenters] = await Promise.all([
+    db.select().from(accounts).orderBy(asc(accounts.code)),
+    db.select().from(costCenters).orderBy(asc(costCenters.code)),
+  ]);
 
-  const lineRows = await db
+  const openingRows = await db
     .select({
-      lineId: voucherLines.id,
       accountId: voucherLines.accountId,
-      debit: voucherLines.debit,
-      credit: voucherLines.credit,
-      costCenterId: voucherLines.costCenterId,
-      voucherDate: vouchers.voucherDate,
-      voucherType: vouchers.voucherType,
-      status: vouchers.status,
+      debit: sql<string>`coalesce(sum(${voucherLines.debit}), 0)`,
+      credit: sql<string>`coalesce(sum(${voucherLines.credit}), 0)`,
     })
     .from(voucherLines)
-    .innerJoin(vouchers, eq(voucherLines.voucherId, vouchers.id));
+    .innerJoin(vouchers, eq(voucherLines.voucherId, vouchers.id))
+    .where(and(ne(vouchers.status, "cancelled"), sql`${vouchers.voucherDate} < ${from}`))
+    .groupBy(voucherLines.accountId);
 
-  const activeLines = lineRows.filter((l) => l.status !== "cancelled");
+  const periodRows = await db
+    .select({
+      accountId: voucherLines.accountId,
+      debit: sql<string>`coalesce(sum(${voucherLines.debit}), 0)`,
+      credit: sql<string>`coalesce(sum(${voucherLines.credit}), 0)`,
+    })
+    .from(voucherLines)
+    .innerJoin(vouchers, eq(voucherLines.voucherId, vouchers.id))
+    .where(
+      and(
+        ne(vouchers.status, "cancelled"),
+        gte(vouchers.voucherDate, from),
+        lte(vouchers.voucherDate, to)
+      )
+    )
+    .groupBy(voucherLines.accountId);
 
-  const analRows = await db.select().from(voucherAnalyticalLines);
-  const analByLine = new Map<number, typeof analRows>();
-  for (const a of analRows) {
-    const arr = analByLine.get(a.voucherLineId) || [];
-    arr.push(a);
-    analByLine.set(a.voucherLineId, arr);
-  }
+  const cashRows = await db
+    .select({
+      accountId: voucherLines.accountId,
+      debit: sql<string>`coalesce(sum(${voucherLines.debit}), 0)`,
+      credit: sql<string>`coalesce(sum(${voucherLines.credit}), 0)`,
+    })
+    .from(voucherLines)
+    .innerJoin(vouchers, eq(voucherLines.voucherId, vouchers.id))
+    .where(
+      and(
+        ne(vouchers.status, "cancelled"),
+        ne(vouchers.voucherType, "CV"),
+        gte(vouchers.voucherDate, from),
+        lte(vouchers.voucherDate, to)
+      )
+    )
+    .groupBy(voucherLines.accountId);
+
+  // Analytical split: only expense movements in the period, grouped by
+  // account and cost centre inside the database.
+  const analyticalRows = await db
+    .select({
+      accountId: voucherLines.accountId,
+      costCenterId: voucherAnalyticalLines.costCenterId,
+      amount: sql<string>`coalesce(sum(${voucherAnalyticalLines.amount}), 0)`,
+    })
+    .from(voucherAnalyticalLines)
+    .innerJoin(voucherLines, eq(voucherAnalyticalLines.voucherLineId, voucherLines.id))
+    .innerJoin(vouchers, eq(voucherLines.voucherId, vouchers.id))
+    .where(
+      and(
+        ne(vouchers.status, "cancelled"),
+        gte(vouchers.voucherDate, from),
+        lte(vouchers.voucherDate, to)
+      )
+    )
+    .groupBy(voucherLines.accountId, voucherAnalyticalLines.costCenterId);
+
+  const toMap = (rows: Array<{ accountId: number; debit: string; credit: string }>) =>
+    new Map<number, Movement>(
+      rows.map((row) => [
+        row.accountId,
+        { debit: num(row.debit), credit: num(row.credit) },
+      ])
+    );
+
+  const openingMap = toMap(openingRows);
+  const periodMap = toMap(periodRows);
+  const cashMap = toMap(cashRows);
 
   const accMap = new Map<number, AccountBalanceRow>();
-  for (const a of allAccounts) {
-    const ob = Number(a.openingBalance || 0);
-    const isDebitNature = a.type === "Asset" || a.type === "Expense";
-    const openDr = isDebitNature ? (ob >= 0 ? ob : 0) : ob < 0 ? Math.abs(ob) : 0;
-    const openCr = !isDebitNature ? (ob >= 0 ? ob : 0) : ob < 0 ? Math.abs(ob) : 0;
-    accMap.set(a.id, {
-      accountId: a.id,
-      code: a.code,
-      name: a.name,
-      type: a.type,
-      isControl: a.isControl,
-      partnerClass: a.partnerClass || "",
+  for (const account of allAccounts) {
+    const opening = num(account.openingBalance);
+    const isDebitNature = account.type === "Asset" || account.type === "Expense";
+    const openDr = isDebitNature ? (opening >= 0 ? opening : 0) : opening < 0 ? Math.abs(opening) : 0;
+    const openCr = !isDebitNature ? (opening >= 0 ? opening : 0) : opening < 0 ? Math.abs(opening) : 0;
+
+    accMap.set(account.id, {
+      accountId: account.id,
+      code: account.code,
+      name: account.name,
+      type: account.type,
+      isControl: account.isControl,
+      partnerClass: account.partnerClass || "",
       openingDebit: openDr,
       openingCredit: openCr,
       periodDebit: 0,
       periodCredit: 0,
       closingDebit: openDr,
       closingCredit: openCr,
-      netClosing: ob,
+      netClosing: opening,
     });
   }
 
-  for (const line of activeLines) {
-    const row = accMap.get(line.accountId);
+  for (const [accountId, movement] of openingMap) {
+    const row = accMap.get(accountId);
     if (!row) continue;
-    const d = Number(line.debit || 0);
-    const c = Number(line.credit || 0);
+    row.openingDebit += movement.debit;
+    row.openingCredit += movement.credit;
+  }
 
-    if (line.voucherDate < from) {
-      row.openingDebit += d;
-      row.openingCredit += c;
-    } else if (line.voucherDate <= to) {
-      row.periodDebit += d;
-      row.periodCredit += c;
-    }
+  for (const [accountId, movement] of periodMap) {
+    const row = accMap.get(accountId);
+    if (!row) continue;
+    row.periodDebit += movement.debit;
+    row.periodCredit += movement.credit;
   }
 
   const tbRows: AccountBalanceRow[] = [];
@@ -177,12 +256,12 @@ export async function computeFinancials(
   };
 
   for (const row of accMap.values()) {
+    // Present opening and closing balances net, as is conventional for a trial balance.
     const netOpen = row.openingDebit - row.openingCredit;
     row.openingDebit = netOpen > 0 ? netOpen : 0;
     row.openingCredit = netOpen < 0 ? Math.abs(netOpen) : 0;
 
-    const netClose =
-      row.openingDebit - row.openingCredit + row.periodDebit - row.periodCredit;
+    const netClose = netOpen + row.periodDebit - row.periodCredit;
     row.closingDebit = netClose > 0 ? netClose : 0;
     row.closingCredit = netClose < 0 ? Math.abs(netClose) : 0;
 
@@ -199,28 +278,38 @@ export async function computeFinancials(
     tbRows.push(row);
   }
 
-  // Income & Expenditure (period-filtered for Income & Expense)
+  for (const key of Object.keys(totals) as Array<keyof typeof totals>) {
+    totals[key] = round2(totals[key]);
+  }
+
+  // Income & Expenditure
   const incomeItems: Array<{ code: string; name: string; amount: number }> = [];
   const expenseItems: Array<{ code: string; name: string; amount: number }> = [];
   let totalIncome = 0;
   let totalExpenses = 0;
 
-  for (const r of tbRows) {
-    if (r.type === "Income") {
-      const amt = r.periodCredit - r.periodDebit + (r.openingCredit - r.openingDebit);
-      if (Math.abs(amt) > 0.001) {
-        incomeItems.push({ code: r.code, name: r.name, amount: amt });
-        totalIncome += amt;
+  for (const row of tbRows) {
+    if (row.type === "Income") {
+      const amount = round2(
+        row.periodCredit - row.periodDebit + (row.openingCredit - row.openingDebit)
+      );
+      if (Math.abs(amount) > 0.001) {
+        incomeItems.push({ code: row.code, name: row.name, amount });
+        totalIncome += amount;
       }
-    } else if (r.type === "Expense") {
-      const amt = r.periodDebit - r.periodCredit + (r.openingDebit - r.openingCredit);
-      if (Math.abs(amt) > 0.001) {
-        expenseItems.push({ code: r.code, name: r.name, amount: amt });
-        totalExpenses += amt;
+    } else if (row.type === "Expense") {
+      const amount = round2(
+        row.periodDebit - row.periodCredit + (row.openingDebit - row.openingCredit)
+      );
+      if (Math.abs(amount) > 0.001) {
+        expenseItems.push({ code: row.code, name: row.name, amount });
+        totalExpenses += amount;
       }
     }
   }
-  const surplus = totalIncome - totalExpenses;
+  totalIncome = round2(totalIncome);
+  totalExpenses = round2(totalExpenses);
+  const surplus = round2(totalIncome - totalExpenses);
 
   // Balance Sheet
   const assets: Array<{ code: string; name: string; amount: number }> = [];
@@ -230,130 +319,121 @@ export async function computeFinancials(
   let totalLiabilities = 0;
   let totalEquity = 0;
 
-  for (const r of tbRows) {
-    if (r.type === "Asset") {
-      const amt = r.closingDebit - r.closingCredit;
-      if (Math.abs(amt) > 0.001) {
-        assets.push({ code: r.code, name: r.name, amount: amt });
-        totalAssets += amt;
+  for (const row of tbRows) {
+    if (row.type === "Asset") {
+      const amount = round2(row.closingDebit - row.closingCredit);
+      if (Math.abs(amount) > 0.001) {
+        assets.push({ code: row.code, name: row.name, amount });
+        totalAssets += amount;
       }
-    } else if (r.type === "Liability") {
-      const amt = r.closingCredit - r.closingDebit;
-      if (Math.abs(amt) > 0.001) {
-        liabilities.push({ code: r.code, name: r.name, amount: amt });
-        totalLiabilities += amt;
+    } else if (row.type === "Liability") {
+      const amount = round2(row.closingCredit - row.closingDebit);
+      if (Math.abs(amount) > 0.001) {
+        liabilities.push({ code: row.code, name: row.name, amount });
+        totalLiabilities += amount;
       }
-    } else if (r.type === "Equity") {
-      const amt = r.closingCredit - r.closingDebit;
-      if (Math.abs(amt) > 0.001) {
-        equity.push({ code: r.code, name: r.name, amount: amt });
-        totalEquity += amt;
+    } else if (row.type === "Equity") {
+      const amount = round2(row.closingCredit - row.closingDebit);
+      if (Math.abs(amount) > 0.001) {
+        equity.push({ code: row.code, name: row.name, amount });
+        totalEquity += amount;
       }
     }
   }
 
-  const totalLiabilitiesAndEquity = totalLiabilities + totalEquity + surplus;
+  totalAssets = round2(totalAssets);
+  totalLiabilities = round2(totalLiabilities);
+  totalEquity = round2(totalEquity);
+  const totalLiabilitiesAndEquity = round2(totalLiabilities + totalEquity + surplus);
 
-  // Cash Flow (accounts starting with 10xx Cash & Bank)
+  // Cash Flow — cash/bank accounts are assets coded 10xx or named Cash/Bank.
   const cashAccounts = tbRows.filter(
-    (r) =>
-      r.type === "Asset" &&
-      (r.code.startsWith("10") ||
-        r.name.toLowerCase().includes("cash") ||
-        r.name.toLowerCase().includes("bank"))
+    (row) =>
+      row.type === "Asset" &&
+      (row.code.startsWith("10") ||
+        row.name.toLowerCase().includes("cash") ||
+        row.name.toLowerCase().includes("bank"))
   );
-  const cashAccountIds = new Set(cashAccounts.map((c) => c.accountId));
-  const openingCash = cashAccounts.reduce(
-    (s, c) => s + (c.openingDebit - c.openingCredit),
-    0
+  const cashAccountIds = new Set(cashAccounts.map((row) => row.accountId));
+
+  const openingCash = round2(
+    cashAccounts.reduce((sum, row) => sum + (row.openingDebit - row.openingCredit), 0)
   );
-  const closingCash = cashAccounts.reduce(
-    (s, c) => s + (c.closingDebit - c.closingCredit),
-    0
+  const closingCash = round2(
+    cashAccounts.reduce((sum, row) => sum + (row.closingDebit - row.closingCredit), 0)
   );
 
   let operatingInflows = 0;
   let operatingOutflows = 0;
-  for (const line of activeLines) {
-    if (line.voucherDate < from || line.voucherDate > to) continue;
-    if (!cashAccountIds.has(line.accountId)) continue;
-    if (line.voucherType === "CV") continue; // contra transfers don't change total cash
-    operatingInflows += Number(line.debit || 0);
-    operatingOutflows += Number(line.credit || 0);
+  for (const [accountId, movement] of cashMap) {
+    if (!cashAccountIds.has(accountId)) continue;
+    operatingInflows += movement.debit;
+    operatingOutflows += movement.credit;
   }
-  const netOperating = operatingInflows - operatingOutflows;
-  const investingNet = 0;
-  const financingNet = 0;
+  operatingInflows = round2(operatingInflows);
+  operatingOutflows = round2(operatingOutflows);
+  const netOperating = round2(operatingInflows - operatingOutflows);
 
   // Statement of Changes in Financial Position
-  const changesInPosition = tbRows.map((r) => {
-    const isDebitNature = r.type === "Asset" || r.type === "Expense";
-    const open = isDebitNature
-      ? r.openingDebit - r.openingCredit
-      : r.openingCredit - r.openingDebit;
-    const close = isDebitNature
-      ? r.closingDebit - r.closingCredit
-      : r.closingCredit - r.closingDebit;
+  const changesInPosition = tbRows.map((row) => {
+    const isDebitNature = row.type === "Asset" || row.type === "Expense";
+    const opening = isDebitNature
+      ? row.openingDebit - row.openingCredit
+      : row.openingCredit - row.openingDebit;
+    const closing = isDebitNature
+      ? row.closingDebit - row.closingCredit
+      : row.closingCredit - row.closingDebit;
     return {
-      code: r.code,
-      name: r.name,
-      type: r.type,
-      opening: open,
-      closing: close,
-      change: close - open,
+      code: row.code,
+      name: row.name,
+      type: row.type,
+      opening: round2(opening),
+      closing: round2(closing),
+      change: round2(closing - opening),
     };
   });
 
-  // Analytical Distribution (Expense heads across Cost Centers)
+  // Analytical distribution of expenses across cost centres
   const ccTotals = new Map<number, number>();
   const matrixMap = new Map<
     number,
     { accountCode: string; accountName: string; cells: Record<string, number>; total: number }
   >();
 
-  for (const line of activeLines) {
-    if (line.voucherDate < from || line.voucherDate > to) continue;
-    const acc = accMap.get(line.accountId);
-    if (!acc || acc.type !== "Expense") continue;
-    const lineAmt = Number(line.debit || 0) - Number(line.credit || 0);
-    if (lineAmt <= 0) continue;
+  for (const row of analyticalRows) {
+    const account = accMap.get(row.accountId);
+    if (!account || account.type !== "Expense") continue;
+    const amount = num(row.amount);
+    if (Math.abs(amount) < 0.001) continue;
 
-    const anals = analByLine.get(line.lineId);
-    if (!matrixMap.has(acc.accountId)) {
-      matrixMap.set(acc.accountId, {
-        accountCode: acc.code,
-        accountName: acc.name,
+    ccTotals.set(
+      row.costCenterId,
+      (ccTotals.get(row.costCenterId) ?? 0) + amount
+    );
+
+    if (!matrixMap.has(account.accountId)) {
+      matrixMap.set(account.accountId, {
+        accountCode: account.code,
+        accountName: account.name,
         cells: {},
         total: 0,
       });
     }
-    const mRow = matrixMap.get(acc.accountId)!;
-
-    if (anals && anals.length > 0) {
-      for (const a of anals) {
-        const amt = (lineAmt * Number(a.percentage)) / 100;
-        ccTotals.set(a.costCenterId, (ccTotals.get(a.costCenterId) || 0) + amt);
-        const ccKey = String(a.costCenterId);
-        mRow.cells[ccKey] = (mRow.cells[ccKey] || 0) + amt;
-        mRow.total += amt;
-      }
-    } else if (line.costCenterId) {
-      ccTotals.set(line.costCenterId, (ccTotals.get(line.costCenterId) || 0) + lineAmt);
-      const ccKey = String(line.costCenterId);
-      mRow.cells[ccKey] = (mRow.cells[ccKey] || 0) + lineAmt;
-      mRow.total += lineAmt;
-    }
+    const matrixRow = matrixMap.get(account.accountId)!;
+    const key = String(row.costCenterId);
+    matrixRow.cells[key] = round2((matrixRow.cells[key] ?? 0) + amount);
+    matrixRow.total = round2(matrixRow.total + amount);
   }
 
-  const grandAnalTotal = Array.from(ccTotals.values()).reduce((a, b) => a + b, 0);
-  const byCostCenter = allCostCenters.map((cc) => {
-    const amt = ccTotals.get(cc.id) || 0;
+  const grandAnalTotal = [...ccTotals.values()].reduce((sum, value) => sum + value, 0);
+  const byCostCenter = allCostCenters.map((costCenter) => {
+    const amount = round2(ccTotals.get(costCenter.id) ?? 0);
     return {
-      costCenterId: cc.id,
-      code: cc.code,
-      name: cc.name,
-      amount: amt,
-      percentage: grandAnalTotal > 0 ? (amt / grandAnalTotal) * 100 : 0,
+      costCenterId: costCenter.id,
+      code: costCenter.code,
+      name: costCenter.name,
+      amount,
+      percentage: grandAnalTotal > 0 ? round2((amount / grandAnalTotal) * 100) : 0,
     };
   });
 
@@ -388,16 +468,20 @@ export async function computeFinancials(
       operatingInflows,
       operatingOutflows,
       netOperating,
-      investingNet,
-      financingNet,
-      netChange: closingCash - openingCash,
+      investingNet: 0,
+      financingNet: 0,
+      netChange: round2(closingCash - openingCash),
       closingCash,
     },
     changesInPosition,
     analytical: {
       byCostCenter,
-      matrix: Array.from(matrixMap.values()),
-      costCenters: allCostCenters.map((c) => ({ id: c.id, code: c.code, name: c.name })),
+      matrix: [...matrixMap.values()],
+      costCenters: allCostCenters.map((costCenter) => ({
+        id: costCenter.id,
+        code: costCenter.code,
+        name: costCenter.name,
+      })),
     },
   };
 }

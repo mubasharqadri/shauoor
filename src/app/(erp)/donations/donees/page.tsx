@@ -20,6 +20,7 @@ const config: CrudPageConfig = {
   title: "Donees & Beneficiaries",
   subtitle: "Case management with family survey, bank info, cascading locations & registration form print",
   module: "donees",
+  tableKey: "donees",
   apiUrl: "/api/donations/donees",
   personPrintKind: "Donee",
   membershipSuggestUrl: "/api/donations/donees/next-membership",

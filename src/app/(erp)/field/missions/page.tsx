@@ -3,9 +3,15 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "@/components/ErpShell";
+import Pagination from "@/components/Pagination";
+import LookupSelect from "@/components/LookupSelect";
 import { useToast } from "@/components/Providers";
+import { useListQuery, useDebouncedValue, type ListResponse } from "@/hooks/use-list-query";
 import { MISSION_TYPES, MISSION_URGENCIES, MISSION_STATUSES } from "@/lib/options";
 import { Plus, Search, Users, Eye, Trash2, X, Check } from "lucide-react";
+import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
+import EntrySuccessActions from "@/components/EntrySuccessActions";
 
 interface MissionRow {
   id: number;
@@ -40,10 +46,13 @@ interface MissionRow {
   }>;
 }
 
+interface MissionListResponse extends ListResponse<MissionRow> {
+  customTypes: Array<{ id: number; name: string }>;
+}
+
 export default function FieldMissionsPage() {
   const { toast } = useToast();
   const qc = useQueryClient();
-  const [search, setSearch] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
   const [viewMission, setViewMission] = useState<MissionRow | null>(null);
   const [assignModal, setAssignModal] = useState<MissionRow | null>(null);
@@ -74,31 +83,44 @@ export default function FieldMissionsPage() {
     volunteerIds: [] as number[],
   });
 
-  const { data, isLoading } = useQuery<{
-    rows: MissionRow[];
-    customTypes: Array<{ id: number; name: string }>;
-  }>({
-    queryKey: ["field-missions", search],
-    queryFn: async () =>
-      (await fetch(`/api/field/missions?q=${encodeURIComponent(search)}`)).json(),
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    searchInput,
+    setSearch,
+    setPage,
+    setPageSize,
+    fetchAllRows,
+    refresh,
+    response,
+  } = useListQuery<MissionRow, MissionListResponse>({
+    url: "/api/field/missions",
+    pageSize: 25,
   });
+  const customTypes = response?.customTypes ?? [];
 
-  const { data: locData } = useQuery<{
-    countries: Array<{ id: number; name: string }>;
-    provinces: Array<{ id: number; countryId: number; name: string }>;
-    districts: Array<{ id: number; provinceId: number; name: string }>;
-    cities: Array<{ id: number; districtId: number; name: string }>;
-  }>({
-    queryKey: ["setup-locations"],
-    queryFn: async () => (await fetch("/api/setup/locations")).json(),
-  });
-
+  const volTerm = useDebouncedValue(volSearch, 250);
   const { data: volsData } = useQuery<{
     rows: Array<{ id: number; fullName: string; volunteerType: string; city: string; skills: string }>;
+    total: number;
+    truncated: boolean;
   }>({
-    queryKey: ["field-volunteers"],
-    queryFn: async () => (await fetch("/api/field/volunteers")).json(),
+    queryKey: ["field-volunteers", volTerm],
+    queryFn: async () =>
+      (
+        await fetch(
+          `/api/field/volunteers?limit=100&q=${encodeURIComponent(volTerm)}`
+        )
+      ).json(),
   });
+
+  const [savedMission, setSavedMission] = useState<Record<string, unknown> | null>(null);
 
   const createMut = useMutation({
     mutationFn: async () => {
@@ -107,14 +129,15 @@ export default function FieldMissionsPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Failed");
       return json;
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["field-missions"] });
+    onSuccess: (json) => {
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast("Mission created!");
-      setModalOpen(false);
+      // Stay in the form so the mission can be printed / the next one entered.
+      setSavedMission((json?.row as Record<string, unknown>) ?? { ...form });
     },
     onError: (e) => toast((e as Error).message, "error"),
   });
@@ -134,7 +157,7 @@ export default function FieldMissionsPage() {
       if (!res.ok) throw new Error("Assignment failed");
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["field-missions"] });
+      qc.invalidateQueries({ queryKey: ["list"] });
       toast("Team assigned to mission!");
       setAssignModal(null);
       setSelectedVols([]);
@@ -142,14 +165,16 @@ export default function FieldMissionsPage() {
     },
   });
 
-  const rows = data?.rows || [];
-  const allVols = (volsData?.rows || []).filter(
-    (v) =>
-      !volSearch ||
-      v.fullName.toLowerCase().includes(volSearch.toLowerCase()) ||
-      v.city.toLowerCase().includes(volSearch.toLowerCase()) ||
-      v.skills.toLowerCase().includes(volSearch.toLowerCase())
-  );
+  const allVols = volsData?.rows ?? [];
+
+  const savedIndex = savedMission
+    ? rows.findIndex((row) => Number(row.id) === Number(savedMission.id))
+    : -1;
+  const nav = {
+    previous: savedIndex > 0 ? rows[savedIndex - 1] : null,
+    next: savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null,
+    position: savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined,
+  };
 
   return (
     <ErpShell
@@ -170,7 +195,7 @@ export default function FieldMissionsPage() {
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              value={search}
+              value={searchInput}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search missions by title, type, city..."
               className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm"
@@ -179,7 +204,12 @@ export default function FieldMissionsPage() {
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden">
-          {isLoading ? (
+          {error ? (
+            <div className="p-8 text-center text-sm text-rose-600">
+              {error}
+              <button onClick={refresh} className="ml-2 underline font-semibold">Retry</button>
+            </div>
+          ) : isLoading ? (
             <div className="p-8 text-center text-sm text-slate-500">Loading missions...</div>
           ) : (
             <div className="overflow-x-auto sticky-hscroll">
@@ -232,7 +262,7 @@ export default function FieldMissionsPage() {
                             onClick={async () => {
                               if (window.confirm(`Delete mission "${m.title}"?`)) {
                                 await fetch(`/api/field/missions/${m.id}`, { method: "DELETE" });
-                                qc.invalidateQueries({ queryKey: ["field-missions"] });
+                                qc.invalidateQueries({ queryKey: ["list"] });
                               }
                             }}
                             className="p-1.5 rounded hover:bg-rose-50 text-rose-600"
@@ -247,6 +277,19 @@ export default function FieldMissionsPage() {
               </table>
             </div>
           )}
+
+          {total > 0 && (
+            <Pagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              isLoading={isFetching}
+              itemLabel="missions"
+            />
+          )}
         </div>
       </div>
 
@@ -258,13 +301,62 @@ export default function FieldMissionsPage() {
               e.preventDefault();
               createMut.mutate();
             }}
-            className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-xl"
+            className="entry-form bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col shadow-xl"
           >
             <div className="px-6 py-4 border-b flex justify-between items-center">
               <h3 className="font-bold text-slate-900">Create Field Mission</h3>
-              <button type="button" onClick={() => setModalOpen(false)}><X className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() => {
+                  setModalOpen(false);
+                  setSavedMission(null);
+                }}
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <div className="p-6 overflow-y-auto grid sm:grid-cols-2 gap-4">
+
+            {savedMission && (
+              <div className="px-4 pt-3">
+                <EntrySuccessActions
+                  title={`Mission ${String(savedMission.missionNo ?? savedMission.title ?? "")}`}
+                  summary={`Mission saved · ${String(savedMission.status ?? "planned")}`}
+                  fields={[
+                    { label: "Mission No", value: String(savedMission.missionNo ?? "") },
+                    { label: "Title", value: String(savedMission.title ?? "") },
+                    { label: "Type", value: String(savedMission.missionType ?? "") },
+                    { label: "Status", value: String(savedMission.status ?? "") },
+                    { label: "Date", value: String(savedMission.missionDate ?? "") },
+                    { label: "Location", value: String(savedMission.location ?? "") },
+                    { label: "Volunteers", value: String(savedMission.volunteerCount ?? "") },
+                  ]}
+                  onNew={() => {
+                    setSavedMission(null);
+                    setForm({ ...form, title: "", description: "", notes: "" });
+                  }}
+                  onClose={() => {
+                    setModalOpen(false);
+                    setSavedMission(null);
+                  }}
+                  onPrev={
+                    nav.previous
+                      ? () => setSavedMission(nav.previous as unknown as Record<string, unknown>)
+                      : undefined
+                  }
+                  onNext={
+                    nav.next
+                      ? () => setSavedMission(nav.next as unknown as Record<string, unknown>)
+                      : undefined
+                  }
+                  hasPrev={Boolean(nav.previous)}
+                  hasNext={Boolean(nav.next)}
+                  position={nav.position}
+                  busy={createMut.isPending}
+                />
+              </div>
+            )}
+
+            <div className="p-5 overflow-y-auto grid sm:grid-cols-2 gap-x-4 gap-y-1.5">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold mb-1">Mission Title *</label>
                 <input required value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
@@ -309,39 +401,46 @@ export default function FieldMissionsPage() {
               {/* Cascading Country -> Province -> District -> City */}
               <div>
                 <label className="block text-xs font-semibold mb-1">Country</label>
-                <select value={form.countryId} onChange={(e) => setForm({ ...form, countryId: e.target.value, provinceId: "", districtId: "", cityId: "" })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                  <option value="">Select Country...</option>
-                  {(locData?.countries || []).map((c) => (
-                    <option key={c.id} value={String(c.id)}>{c.name}</option>
-                  ))}
-                </select>
+                <LookupSelect
+                  entity="countries"
+                  value={form.countryId}
+                  onChange={(value) => setForm({ ...form, countryId: value, provinceId: "", districtId: "", cityId: "" })}
+                  placeholder="Search country..."
+                  emptyLabel="Clear country"
+                />
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">Province</label>
-                <select value={form.provinceId} onChange={(e) => setForm({ ...form, provinceId: e.target.value, districtId: "", cityId: "" })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                  <option value="">Select Province...</option>
-                  {(locData?.provinces || []).filter((p) => !form.countryId || String(p.countryId) === form.countryId).map((p) => (
-                    <option key={p.id} value={String(p.id)}>{p.name}</option>
-                  ))}
-                </select>
+                <LookupSelect
+                  entity="provinces"
+                  value={form.provinceId}
+                  params={form.countryId ? { parentId: form.countryId } : undefined}
+                  onChange={(value) => setForm({ ...form, provinceId: value, districtId: "", cityId: "" })}
+                  placeholder="Search province..."
+                  emptyLabel="Clear province"
+                />
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">District</label>
-                <select value={form.districtId} onChange={(e) => setForm({ ...form, districtId: e.target.value, cityId: "" })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                  <option value="">Select District...</option>
-                  {(locData?.districts || []).filter((d) => !form.provinceId || String(d.provinceId) === form.provinceId).map((d) => (
-                    <option key={d.id} value={String(d.id)}>{d.name}</option>
-                  ))}
-                </select>
+                <LookupSelect
+                  entity="districts"
+                  value={form.districtId}
+                  params={form.provinceId ? { parentId: form.provinceId } : undefined}
+                  onChange={(value) => setForm({ ...form, districtId: value, cityId: "" })}
+                  placeholder="Search district..."
+                  emptyLabel="Clear district"
+                />
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">City</label>
-                <select value={form.cityId} onChange={(e) => setForm({ ...form, cityId: e.target.value })} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
-                  <option value="">Select City...</option>
-                  {(locData?.cities || []).filter((c) => !form.districtId || String(c.districtId) === form.districtId).map((c) => (
-                    <option key={c.id} value={String(c.id)}>{c.name}</option>
-                  ))}
-                </select>
+                <LookupSelect
+                  entity="cities"
+                  value={form.cityId}
+                  params={form.districtId ? { parentId: form.districtId } : undefined}
+                  onChange={(value) => setForm({ ...form, cityId: value })}
+                  placeholder="Search city..."
+                  emptyLabel="Clear city"
+                />
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">Area / Mohalla</label>
@@ -387,6 +486,11 @@ export default function FieldMissionsPage() {
               placeholder="Search volunteers by name, city, skills..."
               className="w-full rounded-lg border px-3 py-2 text-sm"
             />
+            {volsData?.truncated && (
+              <div className="text-[11px] text-slate-500">
+                Showing the first {allVols.length} of {volsData.total} volunteers — refine the search to narrow the list.
+              </div>
+            )}
             <div className="max-h-52 overflow-y-auto border rounded-xl divide-y">
               {allVols.map((v) => {
                 const checked = selectedVols.includes(v.id);
@@ -462,7 +566,7 @@ export default function FieldMissionsPage() {
                         {r.mediaUrls?.length > 0 && (
                           <div className="flex gap-2 pt-1">
                             {r.mediaUrls.map((u, idx) => (
-                              <img key={idx} src={u} alt="Mission result" className="h-20 w-28 object-cover rounded border" />
+                              <AppImage key={idx} src={u} alt="Mission result" className="h-20 w-28 object-cover rounded border" />
                             ))}
                           </div>
                         )}

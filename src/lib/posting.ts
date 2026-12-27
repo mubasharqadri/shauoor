@@ -5,7 +5,8 @@ import {
   voucherAnalyticalLines,
   accounts,
 } from "@/db/schema";
-import { eq, desc, like } from "drizzle-orm";
+import { eq, like, sql } from "drizzle-orm";
+import type { AnyColumn } from "drizzle-orm";
 
 export interface VoucherLineInput {
   accountId: number;
@@ -33,51 +34,88 @@ export interface CreateVoucherInput {
   lines: VoucherLineInput[];
 }
 
-export async function generateNextVoucherNo(voucherType: string): Promise<string> {
+/** Transaction handle handed to `db.transaction` callbacks. */
+export type PostingTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Serialises number allocation for one prefix. The advisory lock is held until
+ * the surrounding transaction commits, so two concurrent postings can never
+ * compute the same sequence value.
+ */
+export async function lockNumberSequence(tx: PostingTx, key: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
+}
+
+/**
+ * `max()` of the numeric suffix of `PREFIX-0007` values, ignoring malformed
+ * numbers. Use together with `lockNumberSequence` inside a transaction to
+ * allocate document numbers without races.
+ */
+export function maxNumericSuffix(column: AnyColumn, prefix: string) {
+  const regexSpecials = ".*+?^${}()|[]\\";
+  const escapedPrefix = Array.from(prefix)
+    .map((ch) => (regexSpecials.includes(ch) ? `\\${ch}` : ch))
+    .join("");
+  return sql<string | null>`max(
+    case
+      when ${column} ~ ${`^${escapedPrefix}[0-9]+$`}
+      then substring(${column} from ${prefix.length + 1})::int
+    end
+  )`;
+}
+
+/**
+ * Next voucher number for a type, e.g. `CRV-2026-0042`.
+ *
+ * Runs inside a transaction with a per-prefix advisory lock, so the read and the
+ * insert that follows are serialised instead of racing.
+ */
+export async function generateNextVoucherNo(
+  voucherType: string,
+  tx: PostingTx
+): Promise<string> {
   const year = new Date().getFullYear();
   const prefix = `${voucherType}-${year}-`;
-  const existing = await db
-    .select({ voucherNo: vouchers.voucherNo })
-    .from(vouchers)
-    .where(like(vouchers.voucherNo, `${prefix}%`))
-    .orderBy(desc(vouchers.id))
-    .limit(1);
+  await lockNumberSequence(tx, `voucher:${prefix}`);
 
-  if (existing.length === 0) {
-    return `${prefix}0001`;
-  }
-  const lastNo = existing[0].voucherNo;
-  const parts = lastNo.split("-");
-  const seq = parseInt(parts[parts.length - 1] || "0", 10);
-  const nextSeq = Number.isFinite(seq) ? seq + 1 : 1;
+  const [row] = await tx
+    .select({ value: maxNumericSuffix(vouchers.voucherNo, prefix) })
+    .from(vouchers)
+    .where(like(vouchers.voucherNo, `${prefix}%`));
+
+  const nextSeq = (Number(row?.value ?? 0) || 0) + 1;
   return `${prefix}${String(nextSeq).padStart(4, "0")}`;
 }
 
-export async function createVoucher(input: CreateVoucherInput) {
-  if (!input.lines || input.lines.length < 2) {
+/** Validates double-entry rules; throws a user-facing message on failure. */
+function assertBalanced(lines: VoucherLineInput[]): {
+  totalDebit: number;
+  totalCredit: number;
+} {
+  if (!lines || lines.length < 2) {
     throw new Error("A double-entry voucher must have at least two lines.");
   }
 
   let totalDebit = 0;
   let totalCredit = 0;
-  for (const line of input.lines) {
-    const d = Number(line.debit || 0);
-    const c = Number(line.credit || 0);
-    if (d < 0 || c < 0) {
+  for (const line of lines) {
+    const debit = Number(line.debit || 0);
+    const credit = Number(line.credit || 0);
+    if (debit < 0 || credit < 0) {
       throw new Error("Debit and Credit amounts cannot be negative.");
     }
-    if (d === 0 && c === 0) {
+    if (debit === 0 && credit === 0) {
       throw new Error("Each voucher line must have either a Debit or Credit amount.");
     }
-    if (d > 0 && c > 0) {
+    if (debit > 0 && credit > 0) {
       throw new Error("A single line cannot have both Debit and Credit amounts.");
     }
-    totalDebit += d;
-    totalCredit += c;
+    totalDebit += debit;
+    totalCredit += credit;
 
     if (line.analytical && line.analytical.length > 0) {
       const pctSum = line.analytical.reduce(
-        (acc, a) => acc + Number(a.percentage || 0),
+        (acc, entry) => acc + Number(entry.percentage || 0),
         0
       );
       if (Math.abs(pctSum - 100) > 0.05) {
@@ -96,66 +134,101 @@ export async function createVoucher(input: CreateVoucherInput) {
     );
   }
 
-  const voucherNo = input.voucherNo || (await generateNextVoucherNo(input.voucherType));
+  return { totalDebit, totalCredit };
+}
 
-  const [created] = await db
-    .insert(vouchers)
-    .values({
-      voucherNo,
-      voucherType: input.voucherType,
-      voucherDate: input.voucherDate,
-      narration: input.narration || "",
-      totalDebit: totalDebit.toFixed(2),
-      totalCredit: totalCredit.toFixed(2),
-      status: "posted",
-      sourceModule: input.sourceModule || "accounting",
-      sourceId: input.sourceId ?? null,
-      createdBy: input.createdBy || "System",
-    })
-    .returning();
+/**
+ * Posts a balanced double-entry voucher.
+ *
+ * The header, all lines and every analytical split are written in a single
+ * transaction with batched inserts, so a failure can never leave a half-posted
+ * voucher behind and a 40-line voucher costs three round trips instead of 80.
+ */
+export async function createVoucher(
+  input: CreateVoucherInput,
+  existingTx?: PostingTx
+) {
+  const { totalDebit, totalCredit } = assertBalanced(input.lines);
 
-  for (let i = 0; i < input.lines.length; i++) {
-    const line = input.lines[i];
-    const d = Number(line.debit || 0);
-    const c = Number(line.credit || 0);
-    const [insertedLine] = await db
-      .insert(voucherLines)
+  const post = async (tx: PostingTx) => {
+    const voucherNo =
+      input.voucherNo || (await generateNextVoucherNo(input.voucherType, tx));
+
+    const [created] = await tx
+      .insert(vouchers)
       .values({
-        voucherId: created.id,
-        lineNo: i + 1,
-        accountId: line.accountId,
-        debit: d.toFixed(2),
-        credit: c.toFixed(2),
-        narration: line.narration || input.narration || "",
-        partnerType: line.partnerType || "",
-        partnerId: line.partnerId ?? null,
-        partnerName: line.partnerName || "",
-        costCenterId: line.costCenterId ?? null,
+        voucherNo,
+        voucherType: input.voucherType,
+        voucherDate: input.voucherDate,
+        narration: input.narration || "",
+        totalDebit: totalDebit.toFixed(2),
+        totalCredit: totalCredit.toFixed(2),
+        status: "posted",
+        sourceModule: input.sourceModule || "accounting",
+        sourceId: input.sourceId ?? null,
+        createdBy: input.createdBy || "System",
       })
       .returning();
 
-    const lineAmount = d > 0 ? d : c;
-    if (line.analytical && line.analytical.length > 0) {
-      for (const a of line.analytical) {
-        const analAmt = (lineAmount * Number(a.percentage)) / 100;
-        await db.insert(voucherAnalyticalLines).values({
-          voucherLineId: insertedLine.id,
-          costCenterId: a.costCenterId,
-          percentage: Number(a.percentage).toFixed(2),
-          amount: analAmt.toFixed(2),
+    const insertedLines = await tx
+      .insert(voucherLines)
+      .values(
+        input.lines.map((line, index) => ({
+          voucherId: created.id,
+          lineNo: index + 1,
+          accountId: line.accountId,
+          debit: Number(line.debit || 0).toFixed(2),
+          credit: Number(line.credit || 0).toFixed(2),
+          narration: line.narration || input.narration || "",
+          partnerType: line.partnerType || "",
+          partnerId: line.partnerId ?? null,
+          partnerName: line.partnerName || "",
+          costCenterId: line.costCenterId ?? null,
+        }))
+      )
+      .returning({ id: voucherLines.id });
+
+    const analyticalRows: Array<{
+      voucherLineId: number;
+      costCenterId: number;
+      percentage: string;
+      amount: string;
+    }> = [];
+
+    input.lines.forEach((line, index) => {
+      const lineAmount = Number(line.debit || 0) || Number(line.credit || 0);
+      const lineId = insertedLines[index]?.id;
+      if (!lineId) return;
+
+      if (line.analytical && line.analytical.length > 0) {
+        for (const entry of line.analytical) {
+          analyticalRows.push({
+            voucherLineId: lineId,
+            costCenterId: entry.costCenterId,
+            percentage: Number(entry.percentage).toFixed(2),
+            amount: ((lineAmount * Number(entry.percentage)) / 100).toFixed(2),
+          });
+        }
+      } else if (line.costCenterId) {
+        analyticalRows.push({
+          voucherLineId: lineId,
+          costCenterId: line.costCenterId,
+          percentage: "100.00",
+          amount: lineAmount.toFixed(2),
         });
       }
-    } else if (line.costCenterId) {
-      await db.insert(voucherAnalyticalLines).values({
-        voucherLineId: insertedLine.id,
-        costCenterId: line.costCenterId,
-        percentage: "100.00",
-        amount: lineAmount.toFixed(2),
-      });
-    }
-  }
+    });
 
-  return created;
+    if (analyticalRows.length > 0) {
+      await tx.insert(voucherAnalyticalLines).values(analyticalRows);
+    }
+
+    return created;
+  };
+
+  // Join the caller's transaction when one is supplied, so a receipt and its
+  // voucher commit (or roll back) together.
+  return existingTx ? post(existingTx) : db.transaction(post);
 }
 
 export async function findAccountByCode(code: string) {

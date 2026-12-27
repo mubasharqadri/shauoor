@@ -3,7 +3,7 @@ import { db } from "@/db";
 import { ensureSeeded } from "@/db/seed";
 import { volunteers } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { verifyPassword } from "@/lib/crypto";
+import { hashPassword, passwordNeedsRehash, verifyPassword } from "@/lib/crypto";
 import { VOLUNTEER_COOKIE_NAME, signPortalToken } from "@/lib/portalAuth";
 import { logAudit } from "@/lib/audit";
 
@@ -24,6 +24,13 @@ export async function POST(req: NextRequest) {
         { error: "Invalid volunteer email or password." },
         { status: 401 }
       );
+    }
+
+    if (passwordNeedsRehash(vol.passwordHash)) {
+      await db
+        .update(volunteers)
+        .set({ passwordHash: hashPassword(String(password)) })
+        .where(eq(volunteers.id, vol.id));
     }
 
     const token = await signPortalToken({

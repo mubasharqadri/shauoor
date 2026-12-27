@@ -1,14 +1,18 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "./ErpShell";
 import ExportButtons from "./ExportButtons";
+import Pagination from "./Pagination";
 import ImportModal from "./ImportModal";
 import CnicNadraInput from "./CnicNadraInput";
+import EntrySuccessActions from "./EntrySuccessActions";
 import AreaSelect from "./AreaSelect";
+import LookupSelect from "./LookupSelect";
 import { useToast } from "./Providers";
 import { printPersonForm, type ExportColumn } from "@/lib/exports";
+import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
   Search,
@@ -24,6 +28,8 @@ import {
   ImagePlus,
   Sparkles,
 } from "lucide-react";
+import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 export interface FieldDef {
   key: string;
@@ -68,6 +74,11 @@ export interface CrudPageConfig {
   title: string;
   subtitle?: string;
   module: string;
+  /**
+   * Table registry key (see `src/lib/table-schema.ts`). Drives the CSV import
+   * template and the exports so they contain **every** column of the table.
+   */
+  tableKey?: string;
   apiUrl: string;
   columns: ColumnDef[];
   sections: FormSection[];
@@ -79,20 +90,11 @@ export interface CrudPageConfig {
   defaultValues?: Record<string, unknown>;
 }
 
-interface LocationBundle {
-  countries: Array<{ id: number; name: string }>;
-  provinces: Array<{ id: number; countryId: number; name: string }>;
-  districts: Array<{ id: number; provinceId: number; name: string }>;
-  cities: Array<{ id: number; districtId: number; name: string }>;
-  areas: Array<{ id: number; cityId: number; name: string }>;
-}
 
 export default function CrudPage({ config }: { config: CrudPageConfig }) {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const [search, setSearch] = useState("");
-  const [filters, setFilters] = useState<Record<string, string>>({});
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [formData, setFormData] = useState<Record<string, unknown>>({});
@@ -101,46 +103,31 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
   const [importOpen, setImportOpen] = useState(false);
   const [dupWarning, setDupWarning] = useState<string>("");
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  // Last saved record: keeps the entry form open with the "+ New / Print / PDF /
+  // Previous / Next" bar instead of bouncing the user back to the list.
+  const [savedRecord, setSavedRecord] = useState<Record<string, unknown> | null>(null);
 
-  const needsLocations = config.sections.some((s) =>
-    s.fields.some((f) =>
-      ["country", "province", "district", "city", "area"].includes(f.type)
-    )
-  );
-
-  const { data: locData } = useQuery<LocationBundle>({
-    queryKey: ["setup-locations"],
-    enabled: needsLocations,
-    queryFn: async () => {
-      const res = await fetch("/api/setup/locations");
-      return res.json();
-    },
+  const {
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages,
+    isLoading,
+    isFetching,
+    error,
+    searchInput,
+    setSearch,
+    filters,
+    setFilter,
+    setPage,
+    setPageSize,
+    fetchAllRows,
+    refresh,
+  } = useListQuery<Record<string, unknown>>({
+    url: config.apiUrl,
+    pageSize: 25,
   });
-
-  const [localAreas, setLocalAreas] = useState<LocationBundle["areas"]>([]);
-  useEffect(() => {
-    if (locData?.areas) setLocalAreas(locData.areas);
-  }, [locData?.areas]);
-
-  const queryParams = new URLSearchParams();
-  if (search) queryParams.set("q", search);
-  Object.entries(filters).forEach(([k, v]) => {
-    if (v) queryParams.set(`filter_${k}`, v);
-  });
-
-  const { data, isLoading, error } = useQuery<{
-    rows: Record<string, unknown>[];
-  }>({
-    queryKey: [config.apiUrl, search, filters],
-    queryFn: async () => {
-      const res = await fetch(`${config.apiUrl}?${queryParams.toString()}`);
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Failed to load data");
-      return json;
-    },
-  });
-
-  const rows = data?.rows || [];
 
   const { data: historyData, isLoading: historyLoading } = useQuery<{
     rows: Array<{
@@ -158,7 +145,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
       const res = await fetch(
         `/api/audit/history?module=${config.module}&recordId=${historyRow?.id}`
       );
-      return res.json();
+      return readJson(res);
     },
   });
 
@@ -171,14 +158,22 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Save failed");
       return json;
     },
-    onSuccess: () => {
+    onSuccess: (json: Record<string, unknown>, payload: Record<string, unknown>) => {
+      queryClient.invalidateQueries({ queryKey: ["list", config.apiUrl] });
       queryClient.invalidateQueries({ queryKey: [config.apiUrl] });
       toast(editingId ? "Record updated successfully" : "Record created successfully");
-      setModalOpen(false);
+
+      // Stay on the entry screen: show the saved record with print/new/nav actions.
+      const saved = (json?.row as Record<string, unknown>) ?? payload;
+      setSavedRecord(saved);
+      if (saved && saved.id !== undefined && saved.id !== null && saved.id !== "") {
+        setEditingId(Number(saved.id));
+      }
+      setFormData((prev) => ({ ...prev, ...saved }));
     },
     onError: (err) => {
       toast(err instanceof Error ? err.message : "Save failed", "error");
@@ -188,38 +183,25 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
   const deleteMutation = useMutation({
     mutationFn: async (id: number) => {
       const res = await fetch(`${config.apiUrl}/${id}`, { method: "DELETE" });
-      const json = await res.json();
+      const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Delete failed");
       return json;
     },
-    onMutate: async (id) => {
-      await queryClient.cancelQueries({ queryKey: [config.apiUrl] });
-      const prev = queryClient.getQueryData<{ rows: Record<string, unknown>[] }>([
-        config.apiUrl,
-        search,
-        filters,
-      ]);
-      if (prev) {
-        queryClient.setQueryData([config.apiUrl, search, filters], {
-          rows: prev.rows.filter((r) => r.id !== id),
-        });
-      }
-      return { prev };
-    },
-    onError: (err, _id, ctx) => {
-      if (ctx?.prev) {
-        queryClient.setQueryData([config.apiUrl, search, filters], ctx.prev);
-      }
-      toast(err instanceof Error ? err.message : "Delete failed", "error");
-    },
     onSuccess: () => {
       toast("Record deleted");
+      // Step back a page when the last row of the current page was removed.
+      if (rows.length === 1 && page > 1) setPage(page - 1);
+      queryClient.invalidateQueries({ queryKey: ["list", config.apiUrl] });
       queryClient.invalidateQueries({ queryKey: [config.apiUrl] });
+    },
+    onError: (err) => {
+      toast(err instanceof Error ? err.message : "Delete failed", "error");
     },
   });
 
   const openCreate = () => {
     setEditingId(null);
+    setSavedRecord(null);
     setDupWarning("");
     setFormData({ ...(config.defaultValues || {}) });
     setModalOpen(true);
@@ -227,15 +209,56 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
 
   const openEdit = (row: Record<string, unknown>) => {
     setEditingId(Number(row.id));
+    setSavedRecord(null);
     setDupWarning("");
     setFormData({ ...row });
     setModalOpen(true);
   };
 
+  const closeModal = () => {
+    setModalOpen(false);
+    setSavedRecord(null);
+  };
+
+  /** Neighbouring records of the saved one, for the Previous / Next buttons. */
+  const savedIndex = savedRecord
+    ? rows.findIndex((row) => Number(row.id) === Number(savedRecord.id))
+    : -1;
+  const previousRow = savedIndex > 0 ? rows[savedIndex - 1] : null;
+  const nextRow =
+    savedIndex >= 0 && savedIndex < rows.length - 1 ? rows[savedIndex + 1] : null;
+
+  const openRowInForm = (row: Record<string, unknown>) => {
+    setEditingId(Number(row.id));
+    setDupWarning("");
+    setFormData({ ...row });
+    setSavedRecord(row);
+  };
+
+  /** Label / value pairs of the saved record, used by Print and PDF. */
+  const savedFields = savedRecord
+    ? config.sections
+        .flatMap((section) => section.fields)
+        .filter((field) => field.type !== "password" && field.type !== "photo")
+        .map((field) => {
+          const raw = savedRecord[field.key];
+          const value = Array.isArray(raw)
+            ? `${raw.length} item(s)`
+            : typeof raw === "boolean"
+            ? raw
+              ? "Yes"
+              : "No"
+            : raw === null || raw === undefined || raw === ""
+            ? "-"
+            : String(raw);
+          return { label: field.label, value };
+        })
+    : [];
+
   const handleSuggestMembership = async (fieldKey: string) => {
     if (!config.membershipSuggestUrl) return;
     const res = await fetch(config.membershipSuggestUrl);
-    const json = await res.json();
+    const json = await readJson(res);
     if (json.suggested) {
       setFormData((p) => ({ ...p, [fieldKey]: json.suggested }));
       setDupWarning("");
@@ -247,7 +270,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
     const res = await fetch(
       `${config.membershipSuggestUrl}?check=${encodeURIComponent(val)}`
     );
-    const json = await res.json();
+    const json = await readJson(res);
     setDupWarning(json.exists ? `Warning: "${val}" already exists.` : "");
   };
 
@@ -257,7 +280,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
       const fd = new FormData();
       fd.append("file", file);
       const res = await fetch("/api/upload", { method: "POST", body: fd });
-      const json = await res.json();
+      const json = await readJson(res);
       if (res.ok && json.url) {
         setFormData((p) => ({ ...p, [fieldKey]: json.url }));
         toast("Photo uploaded");
@@ -344,111 +367,82 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
 
     if (field.type === "country") {
       return (
-        <select
+        <LookupSelect
+          entity="countries"
           value={val ? String(val) : ""}
-          onChange={(e) =>
+          onChange={(value) =>
             setFormData((p) => ({
               ...p,
-              [field.key]: e.target.value,
+              [field.key]: value,
               provinceId: "",
               districtId: "",
               cityId: "",
               areaId: "",
             }))
           }
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-        >
-          <option value="">Select Country...</option>
-          {(locData?.countries || []).map((c) => (
-            <option key={c.id} value={String(c.id)}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+          placeholder="Search country..."
+          emptyLabel="Clear country"
+        />
       );
     }
 
     if (field.type === "province") {
-      const cid = formData.countryId;
-      const opts = (locData?.provinces || []).filter(
-        (p) => !cid || String(p.countryId) === String(cid)
-      );
       return (
-        <select
+        <LookupSelect
+          entity="provinces"
           value={val ? String(val) : ""}
-          onChange={(e) =>
+          params={formData.countryId ? { parentId: String(formData.countryId) } : undefined}
+          onChange={(value) =>
             setFormData((p) => ({
               ...p,
-              [field.key]: e.target.value,
+              [field.key]: value,
               districtId: "",
               cityId: "",
               areaId: "",
             }))
           }
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-        >
-          <option value="">Select Province...</option>
-          {opts.map((p) => (
-            <option key={p.id} value={String(p.id)}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+          placeholder="Search province..."
+          emptyLabel="Clear province"
+        />
       );
     }
 
     if (field.type === "district") {
-      const pid = formData.provinceId;
-      const opts = (locData?.districts || []).filter(
-        (d) => !pid || String(d.provinceId) === String(pid)
-      );
       return (
-        <select
+        <LookupSelect
+          entity="districts"
           value={val ? String(val) : ""}
-          onChange={(e) =>
+          params={formData.provinceId ? { parentId: String(formData.provinceId) } : undefined}
+          onChange={(value) =>
             setFormData((p) => ({
               ...p,
-              [field.key]: e.target.value,
+              [field.key]: value,
               cityId: "",
               areaId: "",
             }))
           }
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-        >
-          <option value="">Select District...</option>
-          {opts.map((d) => (
-            <option key={d.id} value={String(d.id)}>
-              {d.name}
-            </option>
-          ))}
-        </select>
+          placeholder="Search district..."
+          emptyLabel="Clear district"
+        />
       );
     }
 
     if (field.type === "city") {
-      const did = formData.districtId;
-      const opts = (locData?.cities || []).filter(
-        (c) => !did || String(c.districtId) === String(did)
-      );
       return (
-        <select
+        <LookupSelect
+          entity="cities"
           value={val ? String(val) : ""}
-          onChange={(e) =>
+          params={formData.districtId ? { parentId: String(formData.districtId) } : undefined}
+          onChange={(value) =>
             setFormData((p) => ({
               ...p,
-              [field.key]: e.target.value,
+              [field.key]: value,
               areaId: "",
             }))
           }
-          className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-        >
-          <option value="">Select City...</option>
-          {opts.map((c) => (
-            <option key={c.id} value={String(c.id)}>
-              {c.name}
-            </option>
-          ))}
-        </select>
+          placeholder="Search city..."
+          emptyLabel="Clear city"
+        />
       );
     }
 
@@ -456,12 +450,9 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
       return (
         <AreaSelect
           cityId={formData.cityId as string}
-          areas={localAreas}
           value={val as string}
           onChange={(v) => setVal(v)}
-          onAreaCreated={(newArea) =>
-            setLocalAreas((prev) => [...prev, newArea])
-          }
+          required={field.required}
         />
       );
     }
@@ -525,7 +516,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
       return (
         <div className="flex items-center gap-3">
           {val ? (
-            <img
+            <AppImage
               src={String(val)}
               alt="Preview"
               className="w-14 h-14 rounded-xl object-cover border border-slate-200"
@@ -644,7 +635,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
-                value={search}
+                value={searchInput}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={config.searchPlaceholder || `Search ${config.title.toLowerCase()}...`}
                 className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-sm focus:border-emerald-700 focus:outline-none"
@@ -654,9 +645,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               <select
                 key={fo.key}
                 value={filters[fo.key] || ""}
-                onChange={(e) =>
-                  setFilters((p) => ({ ...p, [fo.key]: e.target.value }))
-                }
+                onChange={(e) => setFilter(fo.key, e.target.value)}
                 className="h-9 rounded-lg border border-slate-200 px-2.5 text-xs bg-white text-slate-700"
               >
                 <option value="">All {fo.label}</option>
@@ -672,8 +661,10 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
           <ExportButtons
             title={config.title}
             filename={config.title.toLowerCase().replace(/\s+/g, "-")}
+            table={config.tableKey}
             columns={exportCols}
             rows={rows}
+            fetchRows={fetchAllRows}
           />
         </div>
 
@@ -681,7 +672,13 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           {error ? (
             <div className="p-8 text-center text-sm text-rose-600">
-              {(error as Error).message}
+              {error}
+              <button
+                onClick={refresh}
+                className="ml-2 underline font-semibold hover:text-rose-800"
+              >
+                Retry
+              </button>
             </div>
           ) : isLoading ? (
             <div className="p-8 space-y-3">
@@ -781,6 +778,19 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               </table>
             </div>
           )}
+
+          {total > 0 && (
+            <Pagination
+              total={total}
+              page={page}
+              pageSize={pageSize}
+              totalPages={totalPages}
+              onPageChange={setPage}
+              onPageSizeChange={setPageSize}
+              isLoading={isFetching}
+              itemLabel={config.title.toLowerCase()}
+            />
+          )}
         </div>
       </div>
 
@@ -792,7 +802,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               e.preventDefault();
               saveMutation.mutate(formData);
             }}
-            className="bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
+            className="entry-form bg-white rounded-2xl shadow-xl border border-slate-200 max-w-4xl w-full max-h-[90vh] flex flex-col"
           >
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">
@@ -800,20 +810,45 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               </h3>
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeModal}
                 className="p-1.5 rounded-lg hover:bg-slate-100"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-6">
+            {savedRecord && (
+              <div className="px-4 pt-3">
+                <EntrySuccessActions
+                  title={`${config.title} ${String(savedRecord.id ?? "")}`}
+                  summary={`${config.title} #${String(savedRecord.id ?? "")} saved`}
+                  fields={savedFields}
+                  onNew={openCreate}
+                  onClose={closeModal}
+                  onPrint={
+                    config.personPrintKind
+                      ? () => handlePrintPerson(savedRecord)
+                      : undefined
+                  }
+                  onPrev={previousRow ? () => openRowInForm(previousRow) : undefined}
+                  onNext={nextRow ? () => openRowInForm(nextRow) : undefined}
+                  hasPrev={Boolean(previousRow)}
+                  hasNext={Boolean(nextRow)}
+                  position={
+                    savedIndex >= 0 ? `${savedIndex + 1} of ${rows.length}` : undefined
+                  }
+                  busy={saveMutation.isPending}
+                />
+              </div>
+            )}
+
+            <div className="p-5 overflow-y-auto space-y-3">
               {config.sections.map((sec) => (
-                <div key={sec.title} className="space-y-3">
+                <div key={sec.title} className="space-y-2">
                   <div className="text-xs font-bold uppercase tracking-wider text-emerald-800 border-b border-emerald-100 pb-1.5">
                     {sec.title}
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1.5">
                     {sec.fields.map((field) => (
                       <div
                         key={field.key}
@@ -838,10 +873,10 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
             <div className="px-6 py-4 border-t border-slate-200 flex justify-end gap-2 bg-slate-50 rounded-b-2xl">
               <button
                 type="button"
-                onClick={() => setModalOpen(false)}
+                onClick={closeModal}
                 className="px-4 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Cancel
+                Close
               </button>
               <button
                 type="submit"
@@ -989,6 +1024,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
           open={importOpen}
           onClose={() => setImportOpen(false)}
           title={config.title}
+          table={config.tableKey}
           templateColumns={exportCols}
           sampleRow={config.importSample}
           onUpload={async (importRows) => {
@@ -997,9 +1033,10 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({ importRows }),
             });
-            const json = await res.json();
+            const json = await readJson(res);
             if (!res.ok) throw new Error(json.error || "Import failed");
             toast(`Imported ${json.count || importRows.length} record(s)`);
+            queryClient.invalidateQueries({ queryKey: ["list", config.apiUrl] });
             queryClient.invalidateQueries({ queryKey: [config.apiUrl] });
           }}
         />

@@ -6,6 +6,8 @@ import { useQuery } from "@tanstack/react-query";
 import PublicNavbar from "@/components/PublicNavbar";
 import PublicFooter from "@/components/PublicFooter";
 import { formatPKR } from "@/lib/exports";
+import AppImage from "@/components/AppImage";
+import { readJson } from "@/lib/http";
 
 export default function CampaignsPage() {
   const { data, isLoading } = useQuery<{
@@ -24,7 +26,7 @@ export default function CampaignsPage() {
     queryKey: ["public-campaigns"],
     queryFn: async () => {
       const res = await fetch("/api/public/campaigns");
-      return res.json();
+      return readJson(res);
     },
   });
 
@@ -57,7 +59,7 @@ export default function CampaignsPage() {
                   href={`/campaigns/${c.slug}`}
                   className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-sm hover:shadow-md hover:border-emerald-300 transition flex flex-col"
                 >
-                  <img
+                  <AppImage
                     src={c.coverImage || "/images/hero-welfare.png"}
                     alt={c.name}
                     className="h-48 w-full object-cover"

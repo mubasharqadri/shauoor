@@ -3,8 +3,9 @@ import { db } from "@/db";
 import { ensureSeeded } from "@/db/seed";
 import { sitePages, companies } from "@/db/schema";
 import { eq } from "drizzle-orm";
+import { apiRoute } from "@/lib/route-handler";
 
-export async function GET() {
+async function GETHandler() {
   await ensureSeeded();
   const [about] = await db
     .select()
@@ -14,3 +15,6 @@ export async function GET() {
   const [company] = await db.select().from(companies).limit(1);
   return NextResponse.json({ page: about || null, company: company || null });
 }
+
+// Every failure becomes JSON with a readable message (never an empty 500 body).
+export const GET = apiRoute(GETHandler, "Failed to load the about page.");
