@@ -156,57 +156,148 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const body = await req.json();
 
-  // CSV Bulk Voucher Import (grouped by voucherNo)
+  // --------------------------------------------------------------------- //
+  // CSV voucher import — one row per voucher **line**.
+  //  · rows sharing a voucher no. become one voucher;
+  //  · blank numbers are grouped by date + type + narration and auto-numbered;
+  //  · accounts resolve by code or id, cost centers by name or id, partners by
+  //    type + name;
+  //  · every voucher goes through createVoucher, so the balance check applies.
+  // --------------------------------------------------------------------- //
   if (Array.isArray(body.importRows)) {
     const auth = await requireAccess("vouchers", "import");
     if ("error" in auth) return auth.error;
 
     try {
-      const allAccs = await db.select().from(accounts);
-      const accByCode = new Map(allAccs.map((a) => [a.code, a.id]));
+      const importRows = body.importRows as Array<Record<string, unknown>>;
+      if (importRows.length === 0) {
+        return NextResponse.json({ error: "No rows found in the uploaded file." }, { status: 400 });
+      }
+
+      const [allAccs, allCostCenters] = await Promise.all([
+        db.select().from(accounts),
+        db.select({ id: costCenters.id, name: costCenters.name, code: costCenters.code }).from(costCenters),
+      ]);
+
+      const accByCode = new Map(allAccs.map((a) => [a.code.trim().toUpperCase(), a.id]));
+      const accById = new Map(allAccs.map((a) => [a.id, a.id]));
+      const ccByName = new Map(
+        allCostCenters.map((cc) => [cc.name.trim().toLowerCase(), cc.id])
+      );
+      const ccByCode = new Map(
+        allCostCenters.map((cc) => [(cc.code ?? "").trim().toLowerCase(), cc.id])
+      );
+      const ccById = new Map(allCostCenters.map((cc) => [cc.id, cc.id]));
+
+      const resolveAccount = (row: Record<string, unknown>): number => {
+        const byId = Number(row.accountId);
+        if (Number.isInteger(byId) && accById.has(byId)) return byId;
+        const code = String(row.accountCode ?? "").trim().toUpperCase();
+        const byCode = accByCode.get(code);
+        if (byCode) return byCode;
+        throw new Error(
+          code
+            ? `Row with account code "${code}" — no such account in the chart of accounts.`
+            : "Every line needs an account code (or account id)."
+        );
+      };
+
+      const resolveCostCenter = (row: Record<string, unknown>): number | null => {
+        const raw = row.costCenterId ?? row.costCenter ?? row.costCenterName;
+        const value = String(raw ?? "").trim();
+        if (!value) return null;
+        const asNumber = Number(value);
+        if (Number.isInteger(asNumber) && ccById.has(asNumber)) return asNumber;
+        return (
+          ccByName.get(value.toLowerCase()) ??
+          ccByCode.get(value.toLowerCase()) ??
+          null
+        );
+      };
+
       const groups = new Map<string, Array<Record<string, unknown>>>();
+      importRows.forEach((row) => {
+        const explicit = String(row.voucherNo ?? "").trim();
+        // Blank numbers: lines of one voucher share date + type + narration.
+        const key = explicit
+          ? `NO:${explicit}`
+          : `AUTO:${String(row.voucherDate ?? "")}|${String(row.voucherType ?? "JV")}|${String(
+              row.narration ?? ""
+            )}`;
+        const list = groups.get(key) ?? [];
+        list.push(row);
+        groups.set(key, list);
+      });
 
-      for (const r of body.importRows) {
-        const key = String(r.voucherNo || `IMP-${Date.now()}`);
-        const arr = groups.get(key) || [];
-        arr.push(r);
-        groups.set(key, arr);
-      }
+      const createdList: Array<{ id: number; voucherNo: string; voucherType: string }> = [];
+      const skipped: Array<{ voucherNo: string; reason: string }> = [];
 
-      const createdList = [];
-      for (const [vNo, rows] of groups.entries()) {
+      for (const [, rows] of groups.entries()) {
         const first = rows[0];
-        const vLines = rows.map((r) => {
-          const accId =
-            Number(r.accountId) || accByCode.get(String(r.accountCode || "")) || 0;
-          if (!accId) throw new Error(`Unknown account code: ${r.accountCode}`);
-          return {
-            accountId: accId,
-            debit: Number(r.debit || 0),
-            credit: Number(r.credit || 0),
-            narration: String(r.narration || first.narration || ""),
-            costCenterId: r.costCenterId ? Number(r.costCenterId) : null,
-          };
-        });
-        const v = await createVoucher({
-          voucherNo: vNo,
-          voucherType: String(first.voucherType || "JV"),
-          voucherDate: String(first.voucherDate || new Date().toISOString().slice(0, 10)),
-          narration: String(first.narration || "Imported voucher"),
-          createdBy: auth.user.fullName,
-          lines: vLines,
-        });
-        createdList.push(v);
+        const explicitNo = String(first.voucherNo ?? "").trim();
+        const voucherType = String(first.voucherType || "JV").trim().toUpperCase();
+
+        try {
+          const vLines = rows.map((row) => ({
+            accountId: resolveAccount(row),
+            debit: Number(row.debit || 0),
+            credit: Number(row.credit || 0),
+            narration: String(
+              row.lineNarration || row.lineNarrationText || row.narration || first.narration || ""
+            ),
+            costCenterId: resolveCostCenter(row),
+            partnerType: String(row.partnerType ?? "").trim() || undefined,
+            partnerName: String(row.partnerName ?? "").trim() || undefined,
+          }));
+
+          const voucher = await createVoucher({
+            voucherNo: explicitNo || undefined,
+            voucherType,
+            voucherDate: String(first.voucherDate || new Date().toISOString().slice(0, 10)),
+            narration: String(first.narration || "Imported voucher"),
+            sourceModule: "import",
+            createdBy: auth.user.fullName,
+            lines: vLines,
+          });
+
+          createdList.push({
+            id: voucher.id,
+            voucherNo: voucher.voucherNo,
+            voucherType: voucher.voucherType,
+          });
+        } catch (err) {
+          skipped.push({
+            voucherNo: explicitNo || `${voucherType} (${String(first.voucherDate ?? "")})`,
+            reason: err instanceof Error ? err.message : "Invalid voucher",
+          });
+        }
       }
+
+      if (createdList.length === 0) {
+        return NextResponse.json(
+          {
+            error:
+              skipped.length > 0
+                ? `No voucher could be imported. ${skipped[0].voucherNo}: ${skipped[0].reason}`
+                : "No voucher could be imported.",
+            skipped,
+          },
+          { status: 400 }
+        );
+      }
+
       await logAudit({
         userId: auth.user.userId,
         userName: auth.user.fullName,
         module: "vouchers",
         action: "import",
         recordId: `bulk:${createdList.length}`,
-        summary: `Imported ${createdList.length} balanced voucher(s)`,
+        summary: `Imported ${createdList.length} balanced voucher(s)${
+          skipped.length ? `, ${skipped.length} rejected` : ""
+        }`,
       });
-      return NextResponse.json({ rows: createdList }, { status: 201 });
+
+      return NextResponse.json({ rows: createdList, skipped }, { status: 201 });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Voucher import failed";
       return NextResponse.json({ error: msg }, { status: 400 });
