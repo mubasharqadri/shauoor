@@ -1,14 +1,15 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { provinces } from "@/db/schema";
 import { createCrudHandlers } from "@/lib/crud";
-import { importProvinces } from "@/lib/geo-import";
-import { toUserMessage } from "@/lib/api-errors";
+import { attachParentName, importGeoRequest } from "@/lib/geo-import";
 
 const h = createCrudHandlers({
   table: provinces,
   module: "setup",
   label: "Province",
   searchFields: ["name"],
+  // The list shows the country name next to the province, not “Country #1”.
+  enrichRows: (rows) => attachParentName("provinces", rows),
   beforeCreate: async (b) => ({
     ...b,
     countryId: Number(b.countryId),
@@ -22,19 +23,11 @@ const h = createCrudHandlers({
 export const GET = h.GET;
 
 /**
- * Creates one province, or imports a CSV where the parent country may be given
- * by id, name or ISO code (`Punjab, Pakistan`).
+ * Creates one province, or imports a CSV whose parent country may be given by
+ * id, name or ISO code (`Punjab, Pakistan`).
  */
 export async function POST(req: NextRequest) {
-  try {
-    const cloned = req.clone();
-    const imported = await importProvinces(cloned);
-    if (imported) return imported;
-  } catch (err) {
-    return NextResponse.json(
-      { error: toUserMessage(err, "Province import failed.") },
-      { status: 400 }
-    );
-  }
+  const imported = await importGeoRequest(req.clone(), "provinces");
+  if (imported) return imported;
   return h.POST(req);
 }

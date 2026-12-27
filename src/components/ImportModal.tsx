@@ -13,6 +13,7 @@ export default function ImportModal({
   table,
   templateColumns,
   sampleRow,
+  hint,
   onUpload,
 }: {
   open: boolean;
@@ -26,6 +27,8 @@ export default function ImportModal({
   /** Fallback columns for imports that are not a straight table insert. */
   templateColumns?: ExportColumn[];
   sampleRow?: Record<string, unknown>;
+  /** Short instruction shown under the title (format rules, parent names…). */
+  hint?: string;
   onUpload: (rows: Record<string, unknown>[]) => Promise<void>;
 }) {
   const [parsedRows, setParsedRows] = useState<Record<string, unknown>[]>([]);
@@ -95,7 +98,9 @@ export default function ImportModal({
         <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h3 className="text-base font-bold text-slate-900">Import {title}</h3>
-            <p className="text-xs text-slate-500">Download CSV template, populate rows, preview & upload</p>
+            <p className="text-xs text-slate-500">
+              {hint || "Download CSV template, populate rows, preview & upload"}
+            </p>
           </div>
           <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100">
             <X className="w-4 h-4" />

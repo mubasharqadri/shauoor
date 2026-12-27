@@ -11,6 +11,7 @@ import VoucherViewDialog from "@/components/VoucherViewDialog";
 import EntrySuccessActions from "@/components/EntrySuccessActions";
 import { useToast } from "@/components/Providers";
 import { VOUCHER_TYPES } from "@/lib/options";
+import { VOUCHER_IMPORT_COLUMNS, VOUCHER_IMPORT_SAMPLE } from "@/lib/geo-templates";
 import { exportPDF, formatNum, printVoucherA4 } from "@/lib/exports";
 import { useListQuery } from "@/hooks/use-list-query";
 import {
@@ -1071,28 +1072,9 @@ export default function VouchersPage() {
         open={importOpen}
         onClose={() => setImportOpen(false)}
         title="Accounting Vouchers"
-        templateColumns={[
-          { key: "voucherNo", label: "Voucher No" },
-          { key: "voucherType", label: "Type" },
-          { key: "voucherDate", label: "Date" },
-          { key: "narration", label: "Narration" },
-          { key: "accountId", label: "Account ID" },
-          { key: "accountCode", label: "Account Code" },
-          { key: "debit", label: "Debit" },
-          { key: "credit", label: "Credit" },
-          { key: "costCenterId", label: "Cost Center ID" },
-        ]}
-        sampleRow={{
-          voucherNo: "JV-2026-9001",
-          voucherType: "JV",
-          voucherDate: "2026-04-01",
-          narration: "Office stationery",
-          accountId: 1,
-          accountCode: "5200",
-          debit: 5000,
-          credit: 0,
-          costCenterId: "",
-        }}
+        hint="One row per line. Rows sharing a voucher no. become one voucher; leave it blank for auto-numbering."
+        templateColumns={VOUCHER_IMPORT_COLUMNS}
+        sampleRow={VOUCHER_IMPORT_SAMPLE}
         onUpload={async (importRows) => {
           const res = await fetch("/api/accounting/vouchers", {
             method: "POST",
@@ -1101,8 +1083,12 @@ export default function VouchersPage() {
           });
           const json = await readJson(res);
           if (!res.ok) throw new Error(json.error || "Import failed");
+          qc.invalidateQueries({ queryKey: ["list"] });
           qc.invalidateQueries({ queryKey: ["vouchers"] });
-          toast(`Imported ${json.rows?.length || 1} voucher(s)`);
+          toast(
+            `Imported ${json.rows?.length || 1} voucher(s)` +
+              (json.skipped?.length ? ` · ${json.skipped.length} rejected` : "")
+          );
         }}
       />
 

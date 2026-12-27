@@ -8,6 +8,7 @@ import LookupSelect from "@/components/LookupSelect";
 import ImportModal from "@/components/ImportModal";
 import { useToast } from "@/components/Providers";
 import { useListQuery } from "@/hooks/use-list-query";
+import { GEO_TEMPLATES, type GeoTarget } from "@/lib/geo-templates";
 import { Plus, Trash2, Upload } from "lucide-react";
 import { readJson } from "@/lib/http";
 
@@ -28,43 +29,22 @@ const TABS = [
 
 type TabKey = (typeof TABS)[number]["key"];
 
-/**
- * CSV columns per geography tab. The parent may be given by name or id, so a
- * plain `Punjab, Pakistan` sheet imports without looking up numeric ids.
- */
-const IMPORT_SETUP: Partial<
-  Record<TabKey, { columns: Array<{ key: string; label: string }>; sample: Record<string, unknown> }>
-> = {
-  provinces: {
-    columns: [
-      { key: "name", label: "Province Name" },
-      { key: "country", label: "Country (name / ISO code / id)" },
-    ],
-    sample: { name: "Punjab", country: "Pakistan" },
-  },
-  districts: {
-    columns: [
-      { key: "name", label: "District Name" },
-      { key: "province", label: "Province (name / id)" },
-    ],
-    sample: { name: "Lahore", province: "Punjab" },
-  },
-  areas: {
-    columns: [
-      { key: "name", label: "Area Name" },
-      { key: "city", label: "City (name / id)" },
-    ],
-    sample: { name: "Johar Town", city: "Lahore" },
-  },
-};
+/** Geography tabs that support CSV import (all five levels). */
+const GEO_TABS: GeoTarget[] = ["countries", "provinces", "districts", "cities", "areas"];
+
+const isGeoTab = (key: TabKey): key is TabKey & GeoTarget =>
+  (GEO_TABS as string[]).includes(key);
 
 const DETAIL_COLUMN: Record<TabKey, (row: Record<string, unknown>) => string> = {
   companies: (row) => String(row.regNo || row.tagline || row.city || "-"),
   countries: (row) => `${String(row.isoCode || "-")} · ${String(row.phoneCode || "-")}`,
-  provinces: (row) => `Country #${String(row.countryId ?? "-")}`,
-  districts: (row) => `Province #${String(row.provinceId ?? "-")}`,
-  cities: (row) => `District #${String(row.districtId ?? "-")}`,
-  areas: (row) => `City #${String(row.cityId ?? "-")}`,
+  provinces: (row) =>
+    String(row.countryName || `Country #${String(row.countryId ?? "-")}`),
+  districts: (row) =>
+    String(row.provinceName || `Province #${String(row.provinceId ?? "-")}`),
+  cities: (row) =>
+    String(row.districtName || `District #${String(row.districtId ?? "-")}`),
+  areas: (row) => String(row.cityName || `City #${String(row.cityId ?? "-")}`),
   costCenters: (row) => String(row.code || row.description || "-"),
 };
 
@@ -303,7 +283,7 @@ export default function SetupLocationsPage() {
                 {total.toLocaleString()} {currentTab.label.toLowerCase()} record(s)
               </span>
               <div className="flex items-center gap-2">
-                {IMPORT_SETUP[tab] && (
+                {isGeoTab(tab) && (
                   <button
                     type="button"
                     onClick={() => setImportOpen(true)}
@@ -327,7 +307,17 @@ export default function SetupLocationsPage() {
                 <tr>
                   <th className="px-4 py-3">ID</th>
                   <th className="px-4 py-3">Name</th>
-                  <th className="px-4 py-3">Details</th>
+                  <th className="px-4 py-3">
+                    {tab === "provinces"
+                      ? "Country"
+                      : tab === "districts"
+                        ? "Province"
+                        : tab === "cities"
+                          ? "District"
+                          : tab === "areas"
+                            ? "City"
+                            : "Details"}
+                  </th>
                   <th className="px-4 py-3 text-right">Action</th>
                 </tr>
               </thead>
@@ -401,13 +391,14 @@ export default function SetupLocationsPage() {
         </div>
       </div>
 
-      {IMPORT_SETUP[tab] && (
+      {isGeoTab(tab) && (
         <ImportModal
           open={importOpen}
           onClose={() => setImportOpen(false)}
-          title={currentTab.label}
-          templateColumns={IMPORT_SETUP[tab]!.columns}
-          sampleRow={IMPORT_SETUP[tab]!.sample}
+          title={`${GEO_TEMPLATES[tab].label} — CSV import`}
+          hint={GEO_TEMPLATES[tab].hint}
+          templateColumns={GEO_TEMPLATES[tab].columns}
+          sampleRow={GEO_TEMPLATES[tab].sampleRow}
           onUpload={async (importRows) => {
             const res = await fetch(currentTab.endpoint, {
               method: "POST",
@@ -422,7 +413,7 @@ export default function SetupLocationsPage() {
             toast(
               `Imported ${json.count} ${currentTab.label.toLowerCase()}` +
                 (json.skipped ? ` · ${json.skipped} skipped` : "") +
-                (json.failed?.length ? ` · first issue: ${json.failed[0].reason}` : "")
+                (json.failed?.length ? ` · ${json.failed[0].reason}` : "")
             );
           }}
         />

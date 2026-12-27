@@ -29,6 +29,13 @@ export interface CrudConfig {
   /** Columns that may never be searched (e.g. password hashes). */
   unsearchableFields?: string[];
   sanitizeRow?: (row: Record<string, unknown>) => Record<string, unknown>;
+  /**
+   * Adds derived/joined fields to list rows (e.g. the parent country name next
+   * to `countryId`). Runs after `sanitizeRow`, before the response is built.
+   */
+  enrichRows?: (
+    rows: Record<string, unknown>[]
+  ) => Promise<Record<string, unknown>[]>;
   beforeCreate?: (
     body: Record<string, unknown>
   ) => Promise<Record<string, unknown>>;
@@ -222,9 +229,11 @@ export function createCrudHandlers(config: CrudConfig) {
       ]);
 
       const total = Number(totalRows[0]?.value ?? 0);
-      const rows = config.sanitizeRow
+      let rows = config.sanitizeRow
         ? (rawRows as Record<string, unknown>[]).map(config.sanitizeRow)
         : (rawRows as Record<string, unknown>[]);
+
+      if (config.enrichRows) rows = await config.enrichRows(rows);
 
       return NextResponse.json(buildListResult(rows, total, params));
     } catch (err) {

@@ -14,7 +14,7 @@ import {
   exactFilter,
 } from "@/lib/list-query";
 import { toUserMessage } from "@/lib/api-errors";
-import { importAreas } from "@/lib/geo-import";
+import { attachParentName, importGeoRequest } from "@/lib/geo-import";
 
 /** Paginated area list, optionally narrowed to one city (`?cityId=`). */
 export async function GET(req: NextRequest) {
@@ -57,8 +57,11 @@ export async function GET(req: NextRequest) {
       db.select({ value: count() }).from(areas).where(where),
     ]);
 
+    // Show the city name next to each area instead of “City #1”.
+    const enriched = await attachParentName("areas", rows);
+
     return NextResponse.json(
-      buildListResult(rows, Number(totals[0]?.value ?? 0), params)
+      buildListResult(enriched, Number(totals[0]?.value ?? 0), params)
     );
   } catch (err) {
     console.error("GET areas error:", err);
@@ -72,7 +75,7 @@ export async function GET(req: NextRequest) {
 // Allow inline area creation by users who have donors/donees/setup create rights
 export async function POST(req: NextRequest) {
   // CSV import: area rows referencing their city by id or name.
-  const imported = await importAreas(req.clone());
+  const imported = await importGeoRequest(req.clone(), "areas");
   if (imported) return imported;
 
   const user = await getSessionUser();

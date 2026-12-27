@@ -5,6 +5,8 @@ import { logAudit } from "@/lib/audit";
 import { normalizePayloadForTable } from "@/lib/crud";
 import { toUserMessage } from "@/lib/api-errors";
 import { TABLE_REGISTRY, tableColumns } from "@/lib/table-schema";
+import { importGeoRows, isGeoTarget } from "@/lib/geo-import";
+import { GEO_TEMPLATES } from "@/lib/geo-templates";
 
 /**
  * Bulk database upload.
@@ -21,8 +23,12 @@ const TARGET_KEYS = [
   "employees",
   "accounts",
   "costCenters",
+  // Geography: parents may be given by name, ISO code or id.
   "countries",
+  "provinces",
+  "districts",
   "cities",
+  "areas",
   "campaigns",
   "leads",
 ] as const;
@@ -43,7 +49,10 @@ export async function GET() {
   return NextResponse.json({
     targets: TARGET_KEYS.map((key) => ({
       key,
-      label: TABLE_REGISTRY[key]?.label ?? key,
+      label: isGeoTarget(key)
+        ? GEO_TEMPLATES[key].label
+        : (TABLE_REGISTRY[key]?.label ?? key),
+      geoTemplate: isGeoTarget(key) ? GEO_TEMPLATES[key] : undefined,
     })),
   });
 }
@@ -76,6 +85,37 @@ export async function POST(req: NextRequest) {
           error: `Too many rows in one upload (${rows.length}). Please split the file into chunks of ${MAX_IMPORT_ROWS} rows or fewer.`,
         },
         { status: 400 }
+      );
+    }
+
+    /* ------------------------------------------------------------------ *
+     * Geography targets carry their parent as a **name** (“Lahore, Punjab”),
+     * so they go through the geo importer: parent resolution, duplicate
+     * skipping and per-row error reporting.
+     * ------------------------------------------------------------------ */
+    if (isGeoTarget(target)) {
+      const result = await importGeoRows(target, rows);
+
+      await logAudit({
+        userId: auth.user.userId,
+        userName: auth.user.fullName,
+        module: "database",
+        action: "import",
+        recordId: `bulk:${target}`,
+        summary: `Bulk uploaded ${result.count} ${GEO_TEMPLATES[target].label.toLowerCase()} (${
+          result.skipped
+        } skipped)`,
+      });
+
+      return NextResponse.json(
+        {
+          rows: result.rows,
+          count: result.count,
+          skipped: result.skipped,
+          failed: result.failed,
+          columns: GEO_TEMPLATES[target].columns.map((column) => column.key),
+        },
+        { status: 201 }
       );
     }
 
