@@ -14,6 +14,7 @@ import {
   exactFilter,
 } from "@/lib/list-query";
 import { toUserMessage } from "@/lib/api-errors";
+import { importAreas } from "@/lib/geo-import";
 
 /** Paginated area list, optionally narrowed to one city (`?cityId=`). */
 export async function GET(req: NextRequest) {
@@ -70,6 +71,10 @@ export async function GET(req: NextRequest) {
 
 // Allow inline area creation by users who have donors/donees/setup create rights
 export async function POST(req: NextRequest) {
+  // CSV import: area rows referencing their city by id or name.
+  const imported = await importAreas(req.clone());
+  if (imported) return imported;
+
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 

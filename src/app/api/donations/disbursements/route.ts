@@ -4,6 +4,7 @@ import {
   disbursementBatches,
   disbursementLines,
   costCenters,
+  donors,
 } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
@@ -18,6 +19,10 @@ import {
   parseListParams,
 } from "@/lib/list-query";
 import { toUserMessage } from "@/lib/api-errors";
+import {
+  resolveDisbursementLines,
+  type DisbursementLineInput,
+} from "@/lib/disbursements";
 
 /**
  * Next batch number for the current year.
@@ -120,14 +125,27 @@ export async function GET(req: NextRequest) {
     const lines =
       batchIds.length > 0
         ? await db
-            .select()
+            .select({
+              line: disbursementLines,
+              donorPhone: donors.mobile,
+              donorEmail: donors.email,
+              donorMembershipNo: donors.membershipNo,
+            })
             .from(disbursementLines)
+            .leftJoin(donors, eq(disbursementLines.donorId, donors.id))
             .where(inArray(disbursementLines.batchId, batchIds))
             .orderBy(asc(disbursementLines.id))
         : [];
 
-    const linesByBatch = new Map<number, typeof lines>();
-    for (const line of lines) {
+    const flattened = lines.map((row) => ({
+      ...row.line,
+      donorPhone: row.donorPhone ?? "",
+      donorEmail: row.donorEmail ?? "",
+      donorMembershipNo: row.donorMembershipNo ?? "",
+    }));
+
+    const linesByBatch = new Map<number, typeof flattened>();
+    for (const line of flattened) {
       const list = linesByBatch.get(line.batchId) ?? [];
       list.push(line);
       linesByBatch.set(line.batchId, list);
@@ -150,18 +168,176 @@ export async function GET(req: NextRequest) {
   }
 }
 
+/**
+ * Creates a disbursement batch (header + lines) from already-resolved lines.
+ * Shares the insert logic between the manual editor and the CSV importer.
+ */
+async function insertBatch(input: {
+  title: string;
+  batchDate: string;
+  voucherType: string;
+  costCenterId: number | null;
+  notes: string;
+  lines: Array<{
+    receiptId?: number | null;
+    receiptNo?: string;
+    receiptDate?: string;
+    donorId?: number | null;
+    donorName?: string;
+    doneeId?: number | null;
+    doneeName?: string;
+    doneeCategory?: string;
+    paidAmount?: number | string;
+    programName?: string;
+    remarks?: string;
+    instrumentNo?: string;
+    instrumentDate?: string;
+  }>;
+  createdBy: string;
+}) {
+  const totalAmount = input.lines.reduce(
+    (sum, line) => sum + Number(line.paidAmount || 0),
+    0
+  );
+  const batchNo = await nextBatchNo();
+
+  const [created] = await db
+    .insert(disbursementBatches)
+    .values({
+      batchNo,
+      title: input.title,
+      batchDate: input.batchDate,
+      costCenterId: input.costCenterId,
+      voucherType: input.voucherType,
+      totalAmount: totalAmount.toFixed(2),
+      notes: input.notes,
+      status: "draft",
+      generatedBy: input.createdBy,
+      generatedAt: new Date(),
+    })
+    .returning();
+
+  if (input.lines.length > 0) {
+    await db.insert(disbursementLines).values(
+      input.lines.map((line, index) => ({
+        batchId: created.id,
+        receiptId: line.receiptId ? Number(line.receiptId) : null,
+        receiptNo: line.receiptNo || "",
+        receiptSerial: index + 1,
+        receiptDate: line.receiptDate || "",
+        donorId: line.donorId ? Number(line.donorId) : null,
+        donorName: line.donorName || "",
+        doneeId: line.doneeId ? Number(line.doneeId) : null,
+        doneeName: line.doneeName || "",
+        doneeCategory: line.doneeCategory || "",
+        costCenterId: input.costCenterId,
+        programName: line.programName || "",
+        instrumentNo: line.instrumentNo || "",
+        instrumentDate: line.instrumentDate || "",
+        paidAmount: Number(line.paidAmount || 0).toFixed(2),
+        remarks: line.remarks || "",
+      }))
+    );
+  }
+
+  return { created, totalAmount };
+}
+
 export async function POST(req: NextRequest) {
   const auth = await requireAccess("disbursements", "create");
   if ("error" in auth) return auth.error;
 
   try {
     const body = await req.json();
-    const inputLines = Array.isArray(body.lines) ? body.lines : [];
+
+    /* ------------------------------------------------------------------ *
+     * Bank-portal import: the file usually holds nothing but the beneficiary
+     * membership numbers. Each row is resolved to its donor **and** to that
+     * donor's donation receipt, so the batch is fully referenced on creation.
+     * ------------------------------------------------------------------ */
+    if (Array.isArray(body.importRows)) {
+      const importAuth = await requireAccess("disbursements", "import");
+      if ("error" in importAuth) return importAuth.error;
+
+      const rawRows = body.importRows as DisbursementLineInput[];
+      if (rawRows.length === 0) {
+        return NextResponse.json(
+          { error: "No rows found in the uploaded file." },
+          { status: 400 }
+        );
+      }
+
+      const resolved = await resolveDisbursementLines(rawRows);
+      if (resolved.lines.length === 0) {
+        return NextResponse.json(
+          {
+            error: `None of the uploaded membership numbers matched a donor. ${
+              resolved.unresolved[0]?.reason ?? ""
+            }`.trim(),
+          },
+          { status: 400 }
+        );
+      }
+
+      const batchDate =
+        String(body.batchDate || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
+      const { created, totalAmount } = await insertBatch({
+        title: String(body.title || `Bank portal payment ${batchDate}`),
+        batchDate,
+        voucherType: String(body.voucherType) === "BPV" ? "BPV" : "CPV",
+        costCenterId: body.costCenterId ? Number(body.costCenterId) : null,
+        notes: String(body.notes || "Imported from bank portal membership list"),
+        lines: resolved.lines,
+        createdBy: importAuth.user.fullName,
+      });
+
+      await logAudit({
+        userId: importAuth.user.userId,
+        userName: importAuth.user.fullName,
+        module: "disbursements",
+        action: "import",
+        recordId: String(created.id),
+        summary: `Imported ${resolved.lines.length} bank-portal member payment(s) into ${created.batchNo}`,
+      });
+
+      return NextResponse.json(
+        {
+          row: created,
+          count: resolved.lines.length,
+          totalAmount,
+          unresolved: resolved.unresolved,
+        },
+        { status: 201 }
+      );
+    }
+    let inputLines = Array.isArray(body.lines) ? body.lines : [];
     if (inputLines.length === 0) {
       return NextResponse.json(
         { error: "Please add at least one disbursement line." },
         { status: 400 }
       );
+    }
+
+    // Lines may be entered by membership number only — resolve them to the
+    // donor and that donor's receipt before they are stored.
+    if (
+      inputLines.some(
+        (line: DisbursementLineInput) =>
+          !line.donorId && (line.membershipNo || line.cnic)
+      )
+    ) {
+      const resolved = await resolveDisbursementLines(inputLines);
+      if (resolved.lines.length === 0) {
+        return NextResponse.json(
+          {
+            error: `No membership number matched a donor. ${
+              resolved.unresolved[0]?.reason ?? ""
+            }`.trim(),
+          },
+          { status: 400 }
+        );
+      }
+      inputLines = resolved.lines;
     }
 
     const totalAmount = inputLines.reduce(

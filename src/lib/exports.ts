@@ -252,7 +252,7 @@ export function exportPDF(
 /* Print helpers                                                              */
 /* -------------------------------------------------------------------------- */
 
-function openPrintWindow(html: string, pageCss: string): void {
+function openPrintWindow(html: string, pageCss: string, extraCss = ""): void {
   const w = window.open("", "_blank", "width=1024,height=768");
   if (!w) return;
   w.document.write(`<!DOCTYPE html>
@@ -278,12 +278,38 @@ function openPrintWindow(html: string, pageCss: string): void {
         .kv { display: flex; gap: 6px; font-size: 11px; }
         .k { font-weight: 600; color: #334155; min-width: 120px; }
         @media print { body { padding: 0; } }
+        ${extraCss}
       </style>
     </head>
     <body>${html}</body>
     <script>window.onload = () => { setTimeout(() => { window.print(); }, 250); };</script>
   </html>`);
   w.document.close();
+}
+
+/** Page CSS + compact overrides for the smaller A5 leaflet size. */
+const PAPER_A5_CSS = `
+  body { padding: 8px; font-size: 9px; }
+  .header { padding-bottom: 5px; margin-bottom: 7px; border-bottom-width: 1px; }
+  .brand { font-size: 13px; }
+  .sub { font-size: 8px; }
+  table { margin-top: 4px; }
+  th { padding: 3px 4px; font-size: 8.5px; }
+  td { padding: 3px 4px; font-size: 8.5px; }
+  .box { padding: 6px 7px; margin-bottom: 6px; }
+  .grid { gap: 4px 10px; }
+  .kv { font-size: 8.5px; }
+  .k { min-width: 86px; }
+  .sigs { margin-top: 18px; gap: 14px; }
+  .sig { font-size: 8px; padding-top: 2px; }
+`;
+
+export type PrintPaper = "A4" | "A5";
+
+function pageCssFor(paper: PrintPaper, orientation: "portrait" | "landscape"): string {
+  return paper === "A5"
+    ? `size: A5 ${orientation}; margin: 6mm;`
+    : `size: A4 ${orientation}; margin: 12mm;`;
 }
 
 export function printA4(
@@ -419,7 +445,8 @@ export function printVoucherA4(voucher: {
     partnerName?: string;
     analyticalText?: string;
   }>;
-}): void {
+}, options: { paper?: PrintPaper } = {}): void {
+  const paper: PrintPaper = options.paper === "A5" ? "A5" : "A4";
   const rows = voucher.lines
     .map(
       (line, index) => `
@@ -481,7 +508,11 @@ export function printVoucherA4(voucher: {
       <div class="sig">Approved By (Director)</div>
     </div>
   `;
-  openPrintWindow(html, "size: A4 portrait; margin: 12mm;");
+  openPrintWindow(
+    html,
+    pageCssFor(paper, "portrait"),
+    paper === "A5" ? PAPER_A5_CSS : ""
+  );
 }
 
 export function printReceiptA4(receipt: {
@@ -509,7 +540,8 @@ export function printReceiptA4(receipt: {
     doneeName?: string;
     amount: number;
   }>;
-}): void {
+}, options: { paper?: PrintPaper } = {}): void {
+  const paper: PrintPaper = options.paper === "A5" ? "A5" : "A4";
   const lineRows = receipt.lines
     .map(
       (line, index) => `<tr>
@@ -578,7 +610,11 @@ export function printReceiptA4(receipt: {
       <div class="sig">Authorized Signatory</div>
     </div>
   `;
-  openPrintWindow(html, "size: A4 portrait; margin: 12mm;");
+  openPrintWindow(
+    html,
+    pageCssFor(paper, "portrait"),
+    paper === "A5" ? PAPER_A5_CSS : ""
+  );
 }
 
 export function printDisbursementA4(batch: {
@@ -597,7 +633,8 @@ export function printDisbursementA4(batch: {
     programName?: string;
     paidAmount: number;
   }>;
-}): void {
+}, options: { paper?: PrintPaper } = {}): void {
+  const paper: PrintPaper = options.paper === "A5" ? "A5" : "A4";
   const rows = batch.lines
     .map(
       (line, index) => `<tr>
@@ -642,5 +679,9 @@ export function printDisbursementA4(batch: {
       <div class="sig">Proceeded / Paid By</div>
     </div>
   `;
-  openPrintWindow(html, "size: A4 landscape; margin: 12mm;");
+  openPrintWindow(
+    html,
+    paper === "A5" ? "size: A5 landscape; margin: 6mm;" : "size: A4 landscape; margin: 12mm;",
+    paper === "A5" ? PAPER_A5_CSS : ""
+  );
 }
