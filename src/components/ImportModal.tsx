@@ -3,7 +3,11 @@
 import React, { useState } from "react";
 import { X, Upload, Download, CheckCircle2 } from "lucide-react";
 import { downloadCSV, type ExportColumn } from "@/lib/exports";
-import { readSpreadsheetObjects } from "@/lib/spreadsheet";
+import {
+  describeDelimiter,
+  readSpreadsheetPreview,
+  type SpreadsheetRead,
+} from "@/lib/spreadsheet";
 import { buildTemplateColumns, useTableColumns } from "@/hooks/use-table-columns";
 
 export default function ImportModal({
@@ -14,6 +18,7 @@ export default function ImportModal({
   templateColumns,
   sampleRow,
   hint,
+  supportsParentCreation,
   onUpload,
 }: {
   open: boolean;
@@ -29,9 +34,16 @@ export default function ImportModal({
   sampleRow?: Record<string, unknown>;
   /** Short instruction shown under the title (format rules, parent names…). */
   hint?: string;
-  onUpload: (rows: Record<string, unknown>[]) => Promise<void>;
+  /** Geography imports can create parents (province / district) missing from the file. */
+  supportsParentCreation?: boolean;
+  onUpload: (
+    rows: Record<string, unknown>[],
+    options: { createMissingParents: boolean; firstDataRow: number }
+  ) => Promise<void>;
 }) {
   const [parsedRows, setParsedRows] = useState<Record<string, unknown>[]>([]);
+  const [preview, setPreview] = useState<SpreadsheetRead | null>(null);
+  const [createMissingParents, setCreateMissingParents] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const schema = useTableColumns(table);
@@ -57,15 +69,56 @@ export default function ImportModal({
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const mapped = await readSpreadsheetObjects(file, templateSource);
-      if (mapped.length === 0) {
-        setError("No data rows found. The first row must contain column headers.");
-        setParsedRows([]);
+      if (templateSource.length === 0) {
+        setError("The column list is still loading, please try again in a moment.");
         return;
       }
-      setParsedRows(mapped);
+      const read = await readSpreadsheetPreview(file, templateSource);
+
+      if (read.headers.length === 0) {
+        setError("The file has no header row. The first row must contain column headers.");
+        setParsedRows([]);
+        setPreview(null);
+        return;
+      }
+
+      if (read.mapping.every((entry) => !entry.key)) {
+        setError(
+          `The header row was not recognised. Expected ${templateSource
+            .slice(0, 4)
+            .map((column) => `“${column.label}”`)
+            .join(", ")}. The file contains: ${read.headers.filter(Boolean).join(", ")}. ` +
+            "Download the CSV template and keep its first row unchanged."
+        );
+        setParsedRows([]);
+        setPreview(null);
+        return;
+      }
+
+      if (read.rows.length === 0) {
+        setError("No data rows found below the header row.");
+        setParsedRows([]);
+        setPreview(null);
+        return;
+      }
+
+      const needsName = templateSource.some((column) => column.key === "name");
+      if (needsName && !read.mapping.some((entry) => entry.key === "name")) {
+        const nameColumn = templateSource.find((column) => column.key === "name");
+        setError(
+          `The “${nameColumn?.label ?? "Name"}” column was not found in the file. ` +
+            `Found columns: ${read.headers.filter(Boolean).join(", ") || "none"}.`
+        );
+        setParsedRows([]);
+        setPreview(null);
+        return;
+      }
+
+      setParsedRows(read.rows);
+      setPreview(read);
     } catch (err) {
       setParsedRows([]);
+      setPreview(null);
       setError(
         err instanceof Error
           ? err.message
@@ -82,8 +135,12 @@ export default function ImportModal({
     setLoading(true);
     setError("");
     try {
-      await onUpload(parsedRows);
+      await onUpload(parsedRows, {
+        createMissingParents,
+        firstDataRow: preview?.firstDataRow ?? 2,
+      });
       setParsedRows([]);
+      setPreview(null);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Upload failed");
@@ -146,11 +203,11 @@ export default function ImportModal({
               Click to select CSV or Excel (.xlsx) file
             </div>
             <div className="text-xs text-slate-500 mt-0.5">
-              First row must contain column headers
+              First row must contain column headers · comma, tab or semicolon separated
             </div>
             <input
               type="file"
-              accept=".csv,.xlsx"
+              accept=".csv,.tsv,.txt,.xlsx"
               onChange={handleFile}
               className="hidden"
             />
@@ -159,6 +216,50 @@ export default function ImportModal({
           {error && (
             <div className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
               {error}
+            </div>
+          )}
+
+          {supportsParentCreation && parsedRows.length > 0 && (
+            <label className="flex items-start gap-2 text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={createMissingParents}
+                onChange={(event) => setCreateMissingParents(event.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-semibold">Create missing parents automatically.</span>{" "}
+                If a province / district named in the file does not exist yet, it is created
+                first (with the spelling from the file) so the rows import cleanly.
+              </span>
+            </label>
+          )}
+
+          {preview && parsedRows.length > 0 && (
+            <div className="text-[11px] space-y-1.5 border border-slate-200 rounded-lg px-3 py-2 bg-white">
+              <div className="text-slate-600">
+                Detected <span className="font-semibold">{describeDelimiter(preview.delimiter)}</span>{" "}
+                · header on row {preview.headerRow} · {preview.rows.length} data row(s) ·{" "}
+                {preview.mapping.filter((entry) => entry.key).length}/{preview.headers.length}{" "}
+                columns recognised
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {preview.mapping
+                  .filter((entry) => entry.key)
+                  .map((entry) => (
+                    <span
+                      key={`${entry.header}-${entry.key}`}
+                      className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 font-mono"
+                    >
+                      {entry.header} → {entry.key}
+                    </span>
+                  ))}
+              </div>
+              {preview.unmatched.length > 0 && (
+                <div className="text-amber-800">
+                  Ignored column(s) with no matching field: {preview.unmatched.join(", ")}
+                </div>
+              )}
             </div>
           )}
 

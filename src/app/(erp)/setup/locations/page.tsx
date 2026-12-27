@@ -54,6 +54,14 @@ export default function SetupLocationsPage() {
   const [tab, setTab] = useState<TabKey>("costCenters");
   const [form, setForm] = useState<Record<string, string>>({});
   const [importOpen, setImportOpen] = useState(false);
+  /** Outcome of the last CSV import, so rejected rows stay visible for fixing. */
+  const [importReport, setImportReport] = useState<{
+    label: string;
+    count: number;
+    duplicates: number;
+    createdParents: string[];
+    failed: Array<{ row: number; reason: string }>;
+  } | null>(null);
   /** Row opened in the edit dialog (null = closed). */
   const [editRow, setEditRow] = useState<Record<string, unknown> | null>(null);
   /** Row opened in the read-only view dialog. */
@@ -745,6 +753,43 @@ export default function SetupLocationsPage() {
         </div>
       )}
 
+      {importReport && (
+        <div className="fixed inset-x-0 bottom-4 z-40 px-4">
+          <div className="mx-auto max-w-4xl bg-white border border-slate-200 rounded-2xl shadow-2xl">
+            <div className="px-4 py-2.5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="text-xs font-bold text-slate-900">
+                Import result · {importReport.label}: {importReport.count} imported
+                {importReport.duplicates > 0 ? ` · ${importReport.duplicates} already existed` : ""}
+                {importReport.failed.length - importReport.duplicates > 0
+                  ? ` · ${importReport.failed.length - importReport.duplicates} failed`
+                  : ""}
+                {importReport.createdParents.length > 0
+                  ? ` · ${importReport.createdParents.length} parent(s) created`
+                  : ""}
+              </div>
+              <button onClick={() => setImportReport(null)} className="p-1 rounded hover:bg-slate-100">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {importReport.failed.length > 0 && (
+              <div className="max-h-40 overflow-y-auto px-4 py-2 space-y-1 text-[11px] text-slate-700">
+                {importReport.failed.slice(0, 20).map((failure, index) => (
+                  <div key={`${failure.row}-${index}`} className="flex gap-2">
+                    <span className="font-mono text-slate-400 w-14 shrink-0">row {failure.row}</span>
+                    <span>{failure.reason}</span>
+                  </div>
+                ))}
+                {importReport.failed.length > 20 && (
+                  <div className="text-slate-500">
+                    …and {importReport.failed.length - 20} more row messages.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {isGeoTab(tab) && (
         <ImportModal
           open={importOpen}
@@ -753,21 +798,61 @@ export default function SetupLocationsPage() {
           hint={GEO_TEMPLATES[tab].hint}
           templateColumns={GEO_TEMPLATES[tab].columns}
           sampleRow={GEO_TEMPLATES[tab].sampleRow}
-          onUpload={async (importRows) => {
+          supportsParentCreation
+          onUpload={async (importRows, options) => {
             const res = await fetch(currentTab.endpoint, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ importRows }),
+              body: JSON.stringify({
+                importRows,
+                createMissingParents: options.createMissingParents,
+                firstDataRow: options.firstDataRow,
+              }),
             });
             const json = await readJson(res);
             if (!res.ok) throw new Error(json.error || "Import failed");
+
             qc.invalidateQueries({ queryKey: ["list"] });
             qc.invalidateQueries({ queryKey: ["lookup"] });
             qc.invalidateQueries({ queryKey: ["lookup-one"] });
+
+            const imported = Number(json.count ?? 0);
+            const duplicates = Number(json.duplicates?.length ?? 0);
+            const failures: Array<{ row: number; reason: string }> = Array.isArray(json.failed)
+              ? json.failed
+              : [];
+            const createdParents: string[] = Array.isArray(json.createdParents)
+              ? json.createdParents
+              : [];
+
+            setImportReport({
+              label: currentTab.label,
+              count: imported,
+              duplicates,
+              createdParents,
+              failed: [...failures, ...(json.duplicates ?? [])],
+            });
+
+            if (imported === 0) {
+              toast(
+                failures.length > 0
+                  ? `Nothing imported — ${failures[0].reason}` +
+                      (failures.length > 1 ? ` (+${failures.length - 1} more row errors)` : "")
+                  : duplicates > 0
+                    ? `Nothing imported — all ${duplicates} row(s) already exist.`
+                    : "Nothing imported.",
+                "error"
+              );
+              return;
+            }
+
             toast(
-              `Imported ${json.count} ${currentTab.label.toLowerCase()}` +
-                (json.skipped ? ` · ${json.skipped} skipped` : "") +
-                (json.failed?.length ? ` · ${json.failed[0].reason}` : "")
+              `Imported ${imported} ${currentTab.label.toLowerCase()}` +
+                (duplicates > 0 ? ` · ${duplicates} already existed` : "") +
+                (failures.length > 0 ? ` · ${failures.length} failed` : "") +
+                (createdParents.length > 0
+                  ? ` · created ${createdParents.slice(0, 3).join(", ")}`
+                  : "")
             );
           }}
         />

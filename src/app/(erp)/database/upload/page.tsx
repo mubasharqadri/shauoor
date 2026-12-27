@@ -4,7 +4,11 @@ import React, { useMemo, useState } from "react";
 import ErpShell from "@/components/ErpShell";
 import ImportModal from "@/components/ImportModal";
 import { useToast } from "@/components/Providers";
-import { readSpreadsheetObjects } from "@/lib/spreadsheet";
+import {
+  readSpreadsheetObjects,
+  readSpreadsheetPreview,
+  validateSpreadsheetRead,
+} from "@/lib/spreadsheet";
 import { downloadCSV, type ExportColumn } from "@/lib/exports";
 import {
   Download,
@@ -130,28 +134,47 @@ export default function DatabaseBulkUploadPage() {
     if (!file) return;
     const template = GEO_TEMPLATES[geoKey];
     try {
-      const mapped = await readSpreadsheetObjects(file, template.columns);
-      if (mapped.length === 0) {
-        toast("No data rows found. The first row must contain column headers.", "error");
-        return;
-      }
+      const read = await readSpreadsheetPreview(file, template.columns);
+      validateSpreadsheetRead(read, template.columns);
       setUploading(true);
       const res = await fetch("/api/database/upload", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ target: geoKey, rows: mapped }),
+        body: JSON.stringify({
+          target: geoKey,
+          rows: read.rows,
+          firstDataRow: read.firstDataRow,
+          createMissingParents: true,
+        }),
       });
       const json = await readJson(res);
       if (!res.ok) throw new Error(json.error || "Import failed");
+
+      const imported = Number(json.count ?? 0);
+      const failures: Array<{ row: number; reason: string }> = Array.isArray(json.failed)
+        ? json.failed
+        : [];
+      const duplicates: Array<{ row: number; reason: string }> = Array.isArray(json.duplicates)
+        ? json.duplicates
+        : [];
+      const createdParents: string[] = Array.isArray(json.createdParents)
+        ? json.createdParents
+        : [];
+
       toast(
-        `Uploaded ${json.count} ${template.label.toLowerCase()}` +
-          (json.skipped ? ` · ${json.skipped} skipped` : "")
+        imported === 0 && failures.length > 0
+          ? `Nothing imported — ${failures[0].reason}`
+          : `Uploaded ${imported} ${template.label.toLowerCase()}` +
+              (duplicates.length ? ` · ${duplicates.length} already existed` : "") +
+              (failures.length ? ` · ${failures.length} failed` : "") +
+              (createdParents.length ? ` · created ${createdParents.length} parent(s)` : ""),
+        imported === 0 && failures.length > 0 ? "error" : undefined
       );
       setLastReport({
         label: template.label,
-        count: Number(json.count ?? 0),
+        count: imported,
         skipped: Number(json.skipped ?? 0),
-        failed: Array.isArray(json.failed) ? json.failed : [],
+        failed: [...failures, ...duplicates],
       });
     } catch (err) {
       toast((err as Error).message, "error");
