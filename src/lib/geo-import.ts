@@ -5,53 +5,44 @@ import { logAudit } from "@/lib/audit";
 import { requireAccess } from "@/lib/access";
 import { toUserMessage } from "@/lib/api-errors";
 import { GEO_TEMPLATES, type GeoTarget, isGeoTarget } from "@/lib/geo-templates";
+import {
+  cleanName,
+  matchReference,
+  normaliseName,
+  type NameLookupRow,
+} from "@/lib/name-match";
 
 /**
  * CSV importers for the geography tables.
  *
  * A row's parent may be given by **name, ISO code or id**, so a plain
  * spreadsheet (`Lahore, Punjab`) imports without looking up numeric ids first.
- * Rows that already exist (same name under the same parent) are skipped instead
- * of being duplicated, and every rejected row is reported back with its line
- * number and reason.
+ * Names are matched forgivingly (case, spacing, punctuation and small typos are
+ * tolerated, e.g. “Khyber Pakhtunkhawah” → “Khyber Pakhtunkhwa”), missing
+ * parents can be created on the fly, rows that already exist are skipped
+ * instead of duplicated, and every rejected row is reported back with its line
+ * number and a fixable reason.
  */
 
 export interface GeoImportResult {
   target: GeoTarget;
   /** Rows inserted. */
   count: number;
-  /** Rows skipped (already present / unknown parent). */
+  /** Rows not inserted (duplicates + rejected rows). */
   skipped: number;
+  /** Inserted rows. */
   rows: Array<Record<string, unknown>>;
+  /** Rows rejected with an actionable reason. */
   failed: Array<{ row: number; reason: string }>;
+  /** Rows skipped because they already exist. */
+  duplicates: Array<{ row: number; reason: string }>;
+  /** Parents created on the fly (e.g. `Province “Balochistan”`). */
+  createdParents: string[];
 }
 
-interface LookupRow {
-  id: number;
-  name: string;
-  code?: string;
-}
-
-const text = (value: unknown): string => String(value ?? "").trim();
-
-/** Matches a CSV reference against id, exact name (case-insensitive) or code. */
-function matchReference(reference: unknown, rows: LookupRow[]): LookupRow | null {
-  const value = text(reference);
-  if (!value) return null;
-
-  const asNumber = Number(value);
-  if (Number.isInteger(asNumber) && asNumber > 0) {
-    const byId = rows.find((row) => row.id === asNumber);
-    if (byId) return byId;
-  }
-
-  const lower = value.toLowerCase();
-  return (
-    rows.find((row) => row.name.trim().toLowerCase() === lower) ??
-    rows.find((row) => (row.code ?? "").trim().toLowerCase() === lower) ??
-    null
-  );
-}
+/* -------------------------------------------------------------------------- */
+/* Table specifications                                                       */
+/* -------------------------------------------------------------------------- */
 
 interface GeoSpec {
   table: typeof countries | typeof provinces | typeof districts | typeof cities | typeof areas;
@@ -61,13 +52,50 @@ interface GeoSpec {
   parent?: GeoTarget;
   /** Accepted CSV keys for the parent reference, most specific first. */
   parentKeys: string[];
+  /** Accepted CSV keys for the row's own name. */
+  nameKeys: string[];
+  /** Accepted CSV keys for higher ancestors (used when parents are created). */
+  countryKeys?: string[];
+  provinceKeys?: string[];
+  districtKeys?: string[];
   /** Extra value columns copied from the sheet (e.g. ISO code). */
   valueColumns: string[];
 }
 
+/** Common abbreviations people type instead of the full province name. */
+const PROVINCE_ALIASES: Record<string, string> = {
+  kpk: "Khyber Pakhtunkhwa",
+  kp: "Khyber Pakhtunkhwa",
+  nwfp: "Khyber Pakhtunkhwa",
+  ajk: "Azad Jammu and Kashmir",
+  pojk: "Azad Jammu and Kashmir",
+  gb: "Gilgit-Baltistan",
+  ict: "Islamabad Capital Territory",
+  isb: "Islamabad Capital Territory",
+};
+
+const COUNTRY_ALIASES: Record<string, string> = {
+  pk: "Pakistan",
+  pak: "Pakistan",
+  pakistan: "Pakistan",
+};
+
+/** Alias table for a geography level (empty when there is none). */
+function aliasesFor(target: GeoTarget): Record<string, string> {
+  if (target === "provinces") return PROVINCE_ALIASES;
+  if (target === "countries") return COUNTRY_ALIASES;
+  return {};
+}
+
+const COUNTRY_KEYS = ["countryId", "country", "countryName", "countryIsoCode", "isoCode", "parent", "parentName"];
+const PROVINCE_KEYS = ["provinceId", "province", "provinceName", "parent", "parentName"];
+const DISTRICT_KEYS = ["districtId", "district", "districtName", "parent", "parentName"];
+const CITY_KEYS = ["cityId", "city", "cityName", "parent", "parentName"];
+
 const SPECS: Record<GeoTarget, GeoSpec> = {
   countries: {
     table: countries,
+    nameKeys: ["name", "country", "countryName", "title"],
     parentKeys: [],
     valueColumns: ["isoCode", "phoneCode"],
   },
@@ -75,28 +103,38 @@ const SPECS: Record<GeoTarget, GeoSpec> = {
     table: provinces,
     fk: "countryId",
     parent: "countries",
-    parentKeys: ["countryId", "country", "countryName", "isoCode", "countryIsoCode"],
+    nameKeys: ["name", "province", "provinceName", "title"],
+    parentKeys: COUNTRY_KEYS,
     valueColumns: [],
   },
   districts: {
     table: districts,
     fk: "provinceId",
     parent: "provinces",
-    parentKeys: ["provinceId", "province", "provinceName"],
+    nameKeys: ["name", "district", "districtName", "title"],
+    parentKeys: PROVINCE_KEYS,
+    countryKeys: COUNTRY_KEYS,
     valueColumns: [],
   },
   cities: {
     table: cities,
     fk: "districtId",
     parent: "districts",
-    parentKeys: ["districtId", "district", "districtName"],
+    nameKeys: ["name", "city", "cityName", "title"],
+    parentKeys: DISTRICT_KEYS,
+    countryKeys: COUNTRY_KEYS,
+    provinceKeys: PROVINCE_KEYS,
     valueColumns: [],
   },
   areas: {
     table: areas,
     fk: "cityId",
     parent: "cities",
-    parentKeys: ["cityId", "city", "cityName"],
+    nameKeys: ["name", "area", "areaName", "title"],
+    parentKeys: CITY_KEYS,
+    countryKeys: COUNTRY_KEYS,
+    provinceKeys: PROVINCE_KEYS,
+    districtKeys: DISTRICT_KEYS,
     valueColumns: [],
   },
 };
@@ -110,15 +148,17 @@ const PARENT_LABEL_KEY: Record<GeoTarget, string> = {
   areas: "cityName",
 };
 
-const PARENT_TABLE: Record<string, GeoSpec> = {
-  countries: SPECS.countries,
-  provinces: SPECS.provinces,
-  districts: SPECS.districts,
-  cities: SPECS.cities,
+/** Human label of each geography level, used inside error messages. */
+const TARGET_LABEL: Record<GeoTarget, string> = {
+  countries: "Country",
+  provinces: "Province",
+  districts: "District",
+  cities: "City",
+  areas: "Area",
 };
 
 /** Loads every row of one geography table for reference matching. */
-async function loadLookup(target: GeoTarget): Promise<LookupRow[]> {
+async function loadLookup(target: GeoTarget): Promise<NameLookupRow[]> {
   switch (target) {
     case "countries": {
       const rows = await db
@@ -150,29 +190,160 @@ async function loadExisting(target: GeoTarget): Promise<Set<string>> {
   switch (target) {
     case "countries": {
       const rows = await db.select({ name: countries.name }).from(countries);
-      return new Set(rows.map((row) => row.name.trim().toLowerCase()));
+      return new Set(rows.map((row) => normaliseName(row.name)));
     }
     case "provinces": {
       const rows = await db
         .select({ name: provinces.name, parentId: provinces.countryId })
         .from(provinces);
-      return new Set(rows.map((row) => `${row.name.trim().toLowerCase()}|${row.parentId}`));
+      return new Set(rows.map((row) => `${normaliseName(row.name)}|${row.parentId}`));
     }
     case "districts": {
       const rows = await db
         .select({ name: districts.name, parentId: districts.provinceId })
         .from(districts);
-      return new Set(rows.map((row) => `${row.name.trim().toLowerCase()}|${row.parentId}`));
+      return new Set(rows.map((row) => `${normaliseName(row.name)}|${row.parentId}`));
     }
     case "cities": {
       const rows = await db
         .select({ name: cities.name, parentId: cities.districtId })
         .from(cities);
-      return new Set(rows.map((row) => `${row.name.trim().toLowerCase()}|${row.parentId}`));
+      return new Set(rows.map((row) => `${normaliseName(row.name)}|${row.parentId}`));
     }
     default: {
       const rows = await db.select({ name: areas.name, parentId: areas.cityId }).from(areas);
-      return new Set(rows.map((row) => `${row.name.trim().toLowerCase()}|${row.parentId}`));
+      return new Set(rows.map((row) => `${normaliseName(row.name)}|${row.parentId}`));
+    }
+  }
+}
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+  return out;
+}
+
+/** First non-empty value among a list of accepted CSV keys. */
+function pick(row: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = cleanName(row[key]);
+    if (value) return value;
+  }
+  return "";
+}
+
+interface ImportContext {
+  lookups: Record<GeoTarget, NameLookupRow[]>;
+  createdParents: string[];
+}
+
+/**
+ * Creates a missing parent row (and, when needed, its own ancestors) from the
+ * names present on the CSV row. Returns the new lookup row.
+ */
+async function createParent(
+  parent: GeoTarget,
+  name: string,
+  row: Record<string, unknown>,
+  context: ImportContext
+): Promise<NameLookupRow> {
+  const push = (target: GeoTarget, created: NameLookupRow) => {
+    context.lookups[target].push(created);
+    context.createdParents.push(`${TARGET_LABEL[target]} “${created.name}”`);
+    return created;
+  };
+
+  const ensureCountry = async (): Promise<NameLookupRow> => {
+    const reference = pick(row, COUNTRY_KEYS);
+    if (reference) {
+      const match = matchReference(reference, context.lookups.countries, COUNTRY_ALIASES);
+      if (match.row) return match.row;
+    }
+    if (context.lookups.countries.length === 1) return context.lookups.countries[0];
+    if (reference) {
+      const name = cleanName(reference);
+      const [created] = await db
+        .insert(countries)
+        .values({ name })
+        .returning({ id: countries.id, name: countries.name });
+      return push("countries", created);
+    }
+    throw new Error(
+      "no country is defined — add a country first, or include a “country” column in the file"
+    );
+  };
+
+  const ensureProvince = async (): Promise<NameLookupRow> => {
+    const reference = pick(row, PROVINCE_KEYS);
+    if (reference) {
+      const match = matchReference(reference, context.lookups.provinces, PROVINCE_ALIASES);
+      if (match.row) return match.row;
+    }
+    if (!reference) {
+      throw new Error(
+        `a province is required to create ${TARGET_LABEL[parent].toLowerCase()} “${name}” — add a “province” column`
+      );
+    }
+    const country = await ensureCountry();
+    const provinceName = matchReference(reference, [], PROVINCE_ALIASES).resolvedName;
+    const [created] = await db
+      .insert(provinces)
+      .values({ countryId: country.id, name: provinceName })
+      .returning({ id: provinces.id, name: provinces.name });
+    return push("provinces", created);
+  };
+
+  const ensureDistrict = async (): Promise<NameLookupRow> => {
+    const reference = pick(row, DISTRICT_KEYS);
+    if (reference) {
+      const match = matchReference(reference, context.lookups.districts);
+      if (match.row) return match.row;
+    }
+    if (!reference) {
+      throw new Error(
+        `a district is required to create ${TARGET_LABEL[parent].toLowerCase()} “${name}” — add a “district” column`
+      );
+    }
+    const province = await ensureProvince();
+    const [created] = await db
+      .insert(districts)
+      .values({ provinceId: province.id, name: cleanName(reference) })
+      .returning({ id: districts.id, name: districts.name });
+    return push("districts", created);
+  };
+
+  switch (parent) {
+    case "countries": {
+      const [created] = await db
+        .insert(countries)
+        .values({ name })
+        .returning({ id: countries.id, name: countries.name });
+      return push("countries", created);
+    }
+    case "provinces": {
+      const country = await ensureCountry();
+      const [created] = await db
+        .insert(provinces)
+        .values({ countryId: country.id, name })
+        .returning({ id: provinces.id, name: provinces.name });
+      return push("provinces", created);
+    }
+    case "districts": {
+      const province = await ensureProvince();
+      const [created] = await db
+        .insert(districts)
+        .values({ provinceId: province.id, name })
+        .returning({ id: districts.id, name: districts.name });
+      return push("districts", created);
+    }
+    case "cities":
+    default: {
+      const district = await ensureDistrict();
+      const [created] = await db
+        .insert(cities)
+        .values({ districtId: district.id, name })
+        .returning({ id: cities.id, name: cities.name });
+      return push("cities", created);
     }
   }
 }
@@ -182,67 +353,178 @@ async function loadExisting(target: GeoTarget): Promise<Set<string>> {
  *
  * `parentId` may be supplied on the request to force every row under one parent
  * (e.g. importing districts of a single province selected in the UI).
+ * `createMissingParents` (default `true`) creates parents that the file names
+ * but that do not exist yet — so a district list for a new province still
+ * imports cleanly.
  */
 export async function importGeoRows(
   target: GeoTarget,
   rows: Array<Record<string, unknown>>,
-  options: { parentId?: number | null } = {}
+  options: {
+    parentId?: number | null;
+    createMissingParents?: boolean;
+    /** 1-based row number of the first data row, used in error messages. */
+    firstDataRow?: number;
+  } = {}
 ): Promise<GeoImportResult> {
   const spec = SPECS[target];
   const template = GEO_TEMPLATES[target];
-  const labels = template.label.replace(/s$/, "");
+  const label = TARGET_LABEL[target];
+  const createMissingParents = options.createMissingParents ?? true;
+  const firstDataRow = options.firstDataRow && options.firstDataRow >= 2 ? options.firstDataRow : 2;
 
-  const parentRows = spec.parent ? await loadLookup(spec.parent) : [];
+  const context: ImportContext = {
+    lookups: {
+      countries: await loadLookup("countries"),
+      provinces: await loadLookup("provinces"),
+      districts: await loadLookup("districts"),
+      cities: await loadLookup("cities"),
+      areas: await loadLookup("areas"),
+    },
+    createdParents: [],
+  };
   const existing = await loadExisting(target);
+
+  // A parent id supplied by the UI must exist, otherwise every row would fail
+  // on the foreign key with a database error instead of a readable message.
+  if (spec.fk && options.parentId) {
+    const parentTarget = spec.parent as GeoTarget;
+    const known = context.lookups[parentTarget].some((entry) => entry.id === options.parentId);
+    if (!known) {
+      return {
+        target,
+        count: 0,
+        skipped: rows.length,
+        rows: [],
+        failed: rows.map((_row, index) => ({
+          row: index + firstDataRow,
+          reason: `The selected ${TARGET_LABEL[parentTarget].toLowerCase()} (id ${options.parentId}) no longer exists — pick it again.`,
+        })),
+        duplicates: [],
+        createdParents: [],
+      };
+    }
+  }
 
   const values: Array<Record<string, unknown>> = [];
   const failed: Array<{ row: number; reason: string }> = [];
+  const duplicates: Array<{ row: number; reason: string }> = [];
+  const headerLabels = new Set([
+    normaliseName(label),
+    normaliseName(`${label}name`),
+    normaliseName("name"),
+  ]);
 
-  rows.forEach((row, index) => {
-    const line = index + 2; // +1 header row, +1 for 1-based numbering
-    const name = text(row.name);
+  for (const [index, row] of rows.entries()) {
+    // Row number as it appears in the spreadsheet (header + leading title rows).
+    const line = index + firstDataRow;
+
+    const name = pick(row, spec.nameKeys);
     if (!name) {
-      failed.push({ row: line, reason: `${labels} name is required.` });
-      return;
+      failed.push({
+        row: line,
+        reason: `${label} name is required (expected a “${template.columns[0].label}” column).`,
+      });
+      continue;
     }
 
+    // Spreadsheets pasted from elsewhere often repeat the header row.
+    if (headerLabels.has(normaliseName(name))) continue;
+
     let parentId: number | null = options.parentId ?? null;
-    let parentLabel = "";
+    let parentName = "";
 
     if (spec.fk) {
-      if (!parentId) {
-        const reference = spec.parentKeys
-          .map((key) => row[key])
-          .find((value) => text(value).length > 0);
-        const parent = matchReference(reference, parentRows);
-        if (!parent) {
-          const shown = text(reference);
-          failed.push({
-            row: line,
-            reason: shown
-              ? `${spec.parent ?? "Parent"} "${shown}" was not found.`
-              : `${spec.parent ?? "Parent"} is required for every row.`,
-          });
-          return;
+      const parentTarget = spec.parent as GeoTarget;
+
+      if (parentId) {
+        const known = context.lookups[parentTarget].find((entry) => entry.id === parentId);
+        parentName = known?.name ?? "";
+      } else {
+        const reference = pick(row, spec.parentKeys);
+
+        if (!reference) {
+          // Only one candidate parent in the database: use it, no column needed.
+          const only = context.lookups[parentTarget];
+          if (only.length === 1) {
+            parentId = only[0].id;
+            parentName = only[0].name;
+          } else {
+            failed.push({
+              row: line,
+              reason: `${TARGET_LABEL[parentTarget]} is required for every row — add a “${
+                template.columns[1]?.label ?? "parent"
+              }” column, or pick a ${TARGET_LABEL[parentTarget].toLowerCase()} before uploading.`,
+            });
+            continue;
+          }
         }
-        parentId = parent.id;
-        parentLabel = parent.name;
+
+        if (!parentId && reference) {
+          const match = matchReference(
+            reference,
+            context.lookups[parentTarget],
+            aliasesFor(parentTarget)
+          );
+
+          if (match.row) {
+            parentId = match.row.id;
+            parentName = match.row.name;
+          } else if (createMissingParents && !/^\d+$/.test(reference)) {
+            try {
+              const created = await createParent(
+                parentTarget,
+                match.resolvedName || cleanName(reference),
+                row,
+                context
+              );
+              parentId = created.id;
+              parentName = created.name;
+            } catch (err) {
+              failed.push({
+                row: line,
+                reason:
+                  `${TARGET_LABEL[parentTarget]} “${reference}” could not be created — ` +
+                  (err instanceof Error ? err.message : "unknown error") +
+                  ".",
+              });
+              continue;
+            }
+          } else {
+            const isNumeric = /^\d+$/.test(reference);
+            const hint = isNumeric
+              ? ` No ${TARGET_LABEL[parentTarget].toLowerCase()} has the id ${reference} — use its name instead, or check the id.`
+              : match.suggestions.length
+                ? ` Did you mean “${match.suggestions[0]}”?`
+                : ` Existing ${TARGET_LABEL[parentTarget].toLowerCase()}s: ${context.lookups[
+                    parentTarget
+                  ]
+                    .slice(0, 8)
+                    .map((entry) => entry.name)
+                    .join(", ")}.`;
+            failed.push({
+              row: line,
+              reason: `${TARGET_LABEL[parentTarget]} “${reference}” was not found.${hint}`,
+            });
+            continue;
+          }
+        }
       }
 
-      const key = `${name.toLowerCase()}|${parentId}`;
+      const key = `${normaliseName(name)}|${parentId}`;
       if (existing.has(key)) {
-        failed.push({
+        duplicates.push({
           row: line,
-          reason: `${name}${parentLabel ? ` (${parentLabel})` : ""} already exists.`,
+          reason: `${name}${parentName ? ` (${parentName})` : ""} already exists.`,
         });
-        return;
+        continue;
       }
       existing.add(key);
     } else {
-      const key = name.toLowerCase();
+      const key = normaliseName(name);
       if (existing.has(key)) {
-        failed.push({ row: line, reason: `${name} already exists.` });
-        return;
+        duplicates.push({ row: line, reason: `${name} already exists.` });
+        continue;
       }
       existing.add(key);
     }
@@ -250,26 +532,29 @@ export async function importGeoRows(
     const record: Record<string, unknown> = { name };
     if (spec.fk) record[spec.fk] = parentId;
     for (const column of spec.valueColumns) {
-      const value = text(row[column]);
+      const value = cleanName(row[column]);
       if (value) record[column] = value;
     }
     values.push(record);
-  });
+  }
 
-  const inserted =
-    values.length > 0
-      ? ((await db
-          .insert(spec.table)
-          .values(values as never)
-          .returning()) as unknown as Array<Record<string, unknown>>)
-      : [];
+  const inserted: Array<Record<string, unknown>> = [];
+  for (const batch of chunk(values, 250)) {
+    const batchRows = (await db
+      .insert(spec.table)
+      .values(batch as never)
+      .returning()) as unknown as Array<Record<string, unknown>>;
+    inserted.push(...batchRows);
+  }
 
   return {
     target,
     count: inserted.length,
-    skipped: failed.length,
+    skipped: failed.length + duplicates.length,
     rows: inserted,
     failed,
+    duplicates,
+    createdParents: context.createdParents,
   };
 }
 
@@ -283,7 +568,12 @@ export async function importGeoRequest(
   target: GeoTarget,
   moduleName = "setup"
 ): Promise<NextResponse | null> {
-  let body: { importRows?: unknown; parentId?: unknown } | null = null;
+  let body: {
+    importRows?: unknown;
+    parentId?: unknown;
+    createMissingParents?: unknown;
+    firstDataRow?: unknown;
+  } | null = null;
   try {
     body = await req.json();
   } catch {
@@ -298,7 +588,11 @@ export async function importGeoRequest(
     const result = await importGeoRows(
       target,
       body.importRows as Array<Record<string, unknown>>,
-      { parentId: body.parentId ? Number(body.parentId) : null }
+      {
+        parentId: body.parentId ? Number(body.parentId) : null,
+        createMissingParents: body.createMissingParents !== false,
+        firstDataRow: body.firstDataRow ? Number(body.firstDataRow) : 2,
+      }
     );
 
     await logAudit({
@@ -309,7 +603,7 @@ export async function importGeoRequest(
       recordId: `bulk:${target}`,
       summary: `Imported ${result.count} ${GEO_TEMPLATES[target].label.toLowerCase()} from CSV (${
         result.skipped
-      } skipped)`,
+      } skipped${result.createdParents.length ? `, ${result.createdParents.length} parents created` : ""})`,
     });
 
     return NextResponse.json(result, { status: 201 });

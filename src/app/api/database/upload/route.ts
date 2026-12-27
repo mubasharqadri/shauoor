@@ -94,7 +94,10 @@ export async function POST(req: NextRequest) {
      * skipping and per-row error reporting.
      * ------------------------------------------------------------------ */
     if (isGeoTarget(target)) {
-      const result = await importGeoRows(target, rows);
+      const result = await importGeoRows(target, rows, {
+        createMissingParents: body?.createMissingParents !== false,
+        firstDataRow: body?.firstDataRow ? Number(body.firstDataRow) : 2,
+      });
 
       await logAudit({
         userId: auth.user.userId,
@@ -104,7 +107,9 @@ export async function POST(req: NextRequest) {
         recordId: `bulk:${target}`,
         summary: `Bulk uploaded ${result.count} ${GEO_TEMPLATES[target].label.toLowerCase()} (${
           result.skipped
-        } skipped)`,
+        } skipped${
+          result.createdParents.length ? `, ${result.createdParents.length} parents created` : ""
+        })`,
       });
 
       return NextResponse.json(
@@ -113,6 +118,8 @@ export async function POST(req: NextRequest) {
           count: result.count,
           skipped: result.skipped,
           failed: result.failed,
+          duplicates: result.duplicates,
+          createdParents: result.createdParents,
           columns: GEO_TEMPLATES[target].columns.map((column) => column.key),
         },
         { status: 201 }

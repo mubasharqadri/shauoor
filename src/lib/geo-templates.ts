@@ -44,8 +44,8 @@ export const GEO_TEMPLATES: Record<GeoTarget, GeoTemplate> = {
       { key: "name", label: "Province Name" },
       { key: "country", label: "Country (name / ISO code / id)" },
     ],
-    sampleRow: { name: "Punjab", country: "Pakistan" },
-    hint: "The country may be given by name, ISO code or id.",
+    sampleRow: { name: "Balochistan", country: "Pakistan" },
+    hint: "The country may be given by name, ISO code or id. When only one country exists it is used automatically.",
   },
   districts: {
     key: "districts",
@@ -55,8 +55,8 @@ export const GEO_TEMPLATES: Record<GeoTarget, GeoTemplate> = {
       { key: "name", label: "District Name" },
       { key: "province", label: "Province (name / id)" },
     ],
-    sampleRow: { name: "Lahore", province: "Punjab" },
-    hint: "The province may be given by name or id.",
+    sampleRow: { name: "Pakpattan", province: "Punjab" },
+    hint: "The province may be given by name or id (small typos are tolerated). A province that does not exist yet is created automatically — switch that off in the upload dialog if you prefer.",
   },
   cities: {
     key: "cities",
@@ -66,8 +66,8 @@ export const GEO_TEMPLATES: Record<GeoTarget, GeoTemplate> = {
       { key: "name", label: "City Name" },
       { key: "district", label: "District (name / id)" },
     ],
-    sampleRow: { name: "Lahore", district: "Lahore" },
-    hint: "The district may be given by name or id.",
+    sampleRow: { name: "Murree", district: "Rawalpindi" },
+    hint: "The district may be given by name or id. You may add “Province” and “Country” columns as well, so missing parents can be created in one go.",
   },
   areas: {
     key: "areas",
@@ -77,7 +77,7 @@ export const GEO_TEMPLATES: Record<GeoTarget, GeoTemplate> = {
       { key: "name", label: "Area Name" },
       { key: "city", label: "City (name / id)" },
     ],
-    sampleRow: { name: "Johar Town", city: "Lahore" },
+    sampleRow: { name: "Satellite Town", city: "Rawalpindi" },
     hint: "The city may be given by name or id.",
   },
 };
