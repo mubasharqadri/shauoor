@@ -46,6 +46,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Search,
+  UserCheck,
 } from "lucide-react";
 import { readJson } from "@/lib/http";
 
@@ -71,6 +72,12 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Donors", href: "/donations/donors", module: "donors", icon: HeartHandshake },
       { label: "Donees", href: "/donations/donees", module: "donees", icon: Users },
+      {
+        label: "Case Coordinators",
+        href: "/donations/case-coordinators",
+        module: "case_coordinators",
+        icon: UserCheck,
+      },
       { label: "Donation Receipts", href: "/donations/receipts", module: "receipts", icon: Receipt },
       { label: "Disbursements", href: "/donations/disbursements", module: "disbursements", icon: HandCoins },
     ],

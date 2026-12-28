@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { TableColumnMeta } from "@/lib/table-schema";
-import type { ExportColumn } from "@/lib/exports";
+import { fkLabelKey, type ExportColumn } from "@/lib/exports";
 import { readJson } from "@/lib/http";
 
 export interface TableSchemaResponse {
@@ -84,18 +84,34 @@ export function buildExportColumns(
 ): ExportColumn[] {
   const result: ExportColumn[] = [];
   const seen = new Set<string>();
+  const sample = rows[0] ?? {};
 
-  for (const column of explicitColumns) {
-    if (seen.has(column.key) || HIDDEN_EXPORT_KEYS.has(column.key)) continue;
-    seen.add(column.key);
-    result.push({ key: column.key, label: column.label });
-  }
+  /**
+   * Foreign keys export the related **name** when the API sent it next to the
+   * id (`countryId` + `countryName`), so files never carry raw ids.
+   */
+  const resolve = (key: string, label: string): ExportColumn => {
+    const labelKey = fkLabelKey(sample, key);
+    if (!labelKey) return { key, label };
+    return { key: labelKey, label: label.replace(/\s*ID$/i, "") };
+  };
 
-  for (const column of schemaColumns) {
-    if (seen.has(column.key) || HIDDEN_EXPORT_KEYS.has(column.key)) continue;
+  const push = (key: string, label: string) => {
+    if (seen.has(key) || HIDDEN_EXPORT_KEYS.has(key)) return;
+    const column = resolve(key, label);
+    // Another id column already exported this name — keep a single column.
+    if (column.key !== key && seen.has(column.key)) {
+      seen.add(key);
+      return;
+    }
+    // Mark both keys so the "extra fields" pass cannot add them again.
+    seen.add(key);
     seen.add(column.key);
-    result.push({ key: column.key, label: column.label });
-  }
+    result.push(column);
+  };
+
+  for (const column of explicitColumns) push(column.key, column.label);
+  for (const column of schemaColumns) push(column.key, column.label);
 
   for (const row of rows) {
     for (const key of Object.keys(row)) {

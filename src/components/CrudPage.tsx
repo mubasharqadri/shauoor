@@ -11,7 +11,12 @@ import EntrySuccessActions from "./EntrySuccessActions";
 import AreaSelect from "./AreaSelect";
 import LookupSelect from "./LookupSelect";
 import { useToast } from "./Providers";
-import { printPersonForm, type ExportColumn } from "@/lib/exports";
+import {
+  printPersonForm,
+  personFieldValue,
+  fkLabelKey,
+  type ExportColumn,
+} from "@/lib/exports";
 import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
@@ -51,11 +56,20 @@ export interface FieldDef {
     | "district"
     | "city"
     | "area"
+    | "lookup"
     | "jsonList";
   required?: boolean;
   options?: Array<string | { value: string; label: string }>;
   placeholder?: string;
   colSpan?: 1 | 2;
+  /**
+   * `type: "lookup"` — searchable dropdown backed by `/api/options?entity=…`.
+   * The chosen id is stored in `key`; the readable label is also copied into
+   * `lookupLabelKey` (if given) so lists/exports/prints show a name, not an id.
+   */
+  lookupEntity?: string;
+  lookupLabelKey?: string;
+  lookupPlaceholder?: string;
   subFields?: Array<{ key: string; label: string; placeholder?: string }>;
 }
 
@@ -242,15 +256,16 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
         .filter((field) => field.type !== "password" && field.type !== "photo")
         .map((field) => {
           const raw = savedRecord[field.key];
+          const resolved = personFieldValue(savedRecord, field.key);
           const value = Array.isArray(raw)
             ? `${raw.length} item(s)`
             : typeof raw === "boolean"
             ? raw
               ? "Yes"
               : "No"
-            : raw === null || raw === undefined || raw === ""
+            : resolved === ""
             ? "-"
-            : String(raw);
+            : resolved;
           return { label: field.label, value };
         })
     : [];
@@ -292,10 +307,13 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
     }
   };
 
-  const exportCols: ExportColumn[] = config.columns.map((c) => ({
-    key: c.key,
-    label: c.label,
-  }));
+  // Foreign keys export the related **name** when the API sent it alongside
+  // the id, so spreadsheets never carry "Country 1"-style numbers.
+  const sampleRow = rows[0] ?? {};
+  const exportCols: ExportColumn[] = config.columns.map((c) => {
+    const labelKey = fkLabelKey(sampleRow, c.key);
+    return { key: labelKey || c.key, label: c.label };
+  });
 
   const handlePrintPerson = (row: Record<string, unknown>) => {
     if (!config.personPrintKind) return;
@@ -362,6 +380,31 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
             );
           })}
         </select>
+      );
+    }
+
+    if (field.type === "lookup") {
+      const labelKey = field.lookupLabelKey;
+      return (
+        <LookupSelect
+          entity={field.lookupEntity || ""}
+          value={val ? String(val) : ""}
+          initialLabel={labelKey ? String(formData[labelKey] ?? "") : ""}
+          onChange={(value) =>
+            setFormData((p) => {
+              const next: Record<string, unknown> = { ...p, [field.key]: value };
+              if (labelKey && !value) next[labelKey] = "";
+              return next;
+            })
+          }
+          onSelect={(option) => {
+            if (!labelKey) return;
+            setFormData((p) => ({ ...p, [labelKey]: option ? option.label : "" }));
+          }}
+          placeholder={field.lookupPlaceholder || `Search ${field.label.toLowerCase()}...`}
+          emptyLabel={`Clear ${field.label.toLowerCase()}`}
+          required={field.required}
+        />
       );
     }
 
@@ -937,7 +980,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
                           ? raw
                             ? "Yes"
                             : "No"
-                          : String(raw || "-");
+                          : personFieldValue(viewRow, f.key) || "-";
                         return (
                           <div key={f.key}>
                             <span className="font-semibold text-slate-500">

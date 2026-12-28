@@ -1,12 +1,14 @@
 import { donees } from "@/db/schema";
 import { createCrudItemHandlers } from "@/lib/crud";
 import { db } from "@/db";
+import { attachGeoNames } from "@/lib/person-geo";
 import { and, eq, ne } from "drizzle-orm";
 
 const h = createCrudItemHandlers({
   table: donees,
   module: "donees",
   label: "Donee",
+  enrichRow: async (row) => (await attachGeoNames([row]))[0],
   beforeUpdate: async (id, b) => {
     const copy: Record<string, unknown> = { ...b, updatedAt: new Date() };
     if (copy.membershipNo) {

@@ -36,6 +36,11 @@ export interface CrudConfig {
   enrichRows?: (
     rows: Record<string, unknown>[]
   ) => Promise<Record<string, unknown>[]>;
+  /**
+   * Same as `enrichRows`, for a single row (create/update/get responses) so a
+   * freshly saved record prints/exports exactly like a row from the list.
+   */
+  enrichRow?: (row: Record<string, unknown>) => Promise<Record<string, unknown>>;
   beforeCreate?: (
     body: Record<string, unknown>
   ) => Promise<Record<string, unknown>>;
@@ -339,10 +344,9 @@ export function createCrudHandlers(config: CrudConfig) {
         summary: `Created ${config.label} #${row.id ?? ""}`,
         changes: diffRows(null, row),
       });
-      return NextResponse.json(
-        { row: config.sanitizeRow ? config.sanitizeRow(row) : row },
-        { status: 201 }
-      );
+      let created = config.sanitizeRow ? config.sanitizeRow(row) : row;
+      if (config.enrichRow) created = await config.enrichRow(created);
+      return NextResponse.json({ row: created }, { status: 201 });
     } catch (err) {
       return NextResponse.json(
         { error: toUserMessage(err, `Failed to create ${config.label}.`) },
@@ -377,9 +381,10 @@ export function createCrudItemHandlers(config: CrudConfig) {
     if (!row) {
       return NextResponse.json({ error: "Record not found" }, { status: 404 });
     }
-    const clean = config.sanitizeRow
+    let clean = config.sanitizeRow
       ? config.sanitizeRow(row as Record<string, unknown>)
-      : row;
+      : (row as Record<string, unknown>);
+    if (config.enrichRow) clean = await config.enrichRow(clean);
     return NextResponse.json({ row: clean });
   }
 
@@ -432,9 +437,9 @@ export function createCrudItemHandlers(config: CrudConfig) {
         changes: diffRows(oldObj, newObj),
       });
 
-      return NextResponse.json({
-        row: config.sanitizeRow ? config.sanitizeRow(newObj) : newObj,
-      });
+      let saved = config.sanitizeRow ? config.sanitizeRow(newObj) : newObj;
+      if (config.enrichRow) saved = await config.enrichRow(saved);
+      return NextResponse.json({ row: saved });
     } catch (err) {
       return NextResponse.json(
         { error: toUserMessage(err, "Update failed.") },

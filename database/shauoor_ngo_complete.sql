@@ -78,6 +78,8 @@ ALTER TABLE IF EXISTS ONLY public.disbursement_lines DROP CONSTRAINT IF EXISTS d
 ALTER TABLE IF EXISTS ONLY public.disbursement_lines DROP CONSTRAINT IF EXISTS disbursement_lines_batch_id_disbursement_batches_id_fk;
 ALTER TABLE IF EXISTS ONLY public.disbursement_batches DROP CONSTRAINT IF EXISTS disbursement_batches_voucher_id_vouchers_id_fk;
 ALTER TABLE IF EXISTS ONLY public.disbursement_batches DROP CONSTRAINT IF EXISTS disbursement_batches_cost_center_id_cost_centers_id_fk;
+ALTER TABLE IF EXISTS ONLY public.case_coordinators DROP CONSTRAINT IF EXISTS case_coordinators_pkey;
+ALTER TABLE IF EXISTS ONLY public.case_coordinators DROP CONSTRAINT IF EXISTS case_coordinators_city_id_cities_id_fk;
 ALTER TABLE IF EXISTS ONLY public.cities DROP CONSTRAINT IF EXISTS cities_district_id_districts_id_fk;
 ALTER TABLE IF EXISTS ONLY public.attendance_logs DROP CONSTRAINT IF EXISTS attendance_logs_employee_id_employees_id_fk;
 ALTER TABLE IF EXISTS ONLY public.areas DROP CONSTRAINT IF EXISTS areas_city_id_cities_id_fk;
@@ -147,6 +149,8 @@ DROP INDEX IF EXISTS public.idx_donors_membership;
 DROP INDEX IF EXISTS public.idx_donors_city;
 DROP INDEX IF EXISTS public.idx_donors_area;
 DROP INDEX IF EXISTS public.idx_donees_status;
+DROP INDEX IF EXISTS public.idx_case_coordinators_active;
+DROP INDEX IF EXISTS public.idx_case_coordinators_name;
 DROP INDEX IF EXISTS public.idx_donees_name;
 DROP INDEX IF EXISTS public.idx_donees_city;
 DROP INDEX IF EXISTS public.idx_donees_category;
@@ -553,6 +557,48 @@ CREATE SEQUENCE public.campaigns_id_seq
 --
 
 ALTER SEQUENCE public.campaigns_id_seq OWNED BY public.campaigns.id;
+
+
+--
+-- Name: case_coordinators; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.case_coordinators (
+    id integer NOT NULL,
+    code text DEFAULT ''::text,
+    name text NOT NULL,
+    designation text DEFAULT ''::text,
+    phone text DEFAULT ''::text,
+    mobile text DEFAULT ''::text,
+    email text DEFAULT ''::text,
+    cnic text DEFAULT ''::text,
+    city_id integer,
+    address text DEFAULT ''::text,
+    active boolean DEFAULT true NOT NULL,
+    remarks text DEFAULT ''::text,
+    created_at timestamp without time zone DEFAULT now() NOT NULL,
+    updated_at timestamp without time zone DEFAULT now() NOT NULL
+);
+
+
+--
+-- Name: case_coordinators_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.case_coordinators_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: case_coordinators_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.case_coordinators_id_seq OWNED BY public.case_coordinators.id;
 
 
 --
@@ -993,6 +1039,7 @@ CREATE TABLE public.donees (
     occupation text DEFAULT 'Homemaker'::text,
     contact_person text DEFAULT ''::text,
     phone text DEFAULT ''::text,
+    mobile text DEFAULT ''::text,
     email text DEFAULT ''::text,
     country_id integer,
     province_id integer,
@@ -1003,6 +1050,7 @@ CREATE TABLE public.donees (
     stn text DEFAULT ''::text,
     ntn text DEFAULT ''::text,
     membership_no text DEFAULT ''::text,
+    membership_date text DEFAULT ''::text,
     registered_no text DEFAULT ''::text,
     home_status text DEFAULT 'Rented'::text,
     family_members integer DEFAULT 1,
@@ -1017,9 +1065,11 @@ CREATE TABLE public.donees (
     introducer text DEFAULT ''::text,
     introducer_phone text DEFAULT ''::text,
     case_coordinator text DEFAULT ''::text,
+    case_coordinator_id integer,
     account_title text DEFAULT ''::text,
     account_no text DEFAULT ''::text,
     bank_name text DEFAULT ''::text,
+    remarks text DEFAULT ''::text,
     created_at timestamp without time zone DEFAULT now() NOT NULL,
     updated_at timestamp without time zone DEFAULT now() NOT NULL
 );
@@ -1094,6 +1144,7 @@ CREATE TABLE public.donors (
     gender text DEFAULT 'Male'::text,
     dob text DEFAULT ''::text,
     occupation text DEFAULT ''::text,
+    nationality text DEFAULT 'Pakistani'::text,
     religion text DEFAULT 'Islam'::text,
     blood_group text DEFAULT ''::text,
     membership_no text DEFAULT ''::text,
@@ -1122,6 +1173,7 @@ CREATE TABLE public.donors (
     portal_email text DEFAULT ''::text,
     password_hash text DEFAULT ''::text,
     portal_active boolean DEFAULT false NOT NULL,
+    remarks text DEFAULT ''::text,
     created_at timestamp without time zone DEFAULT now() NOT NULL,
     updated_at timestamp without time zone DEFAULT now() NOT NULL
 );
@@ -2189,6 +2241,7 @@ ALTER TABLE ONLY public.campaigns ALTER COLUMN id SET DEFAULT nextval('public.ca
 -- Name: cities id; Type: DEFAULT; Schema: public; Owner: -
 --
 
+ALTER TABLE ONLY public.case_coordinators ALTER COLUMN id SET DEFAULT nextval('public.case_coordinators_id_seq'::regclass);
 ALTER TABLE ONLY public.cities ALTER COLUMN id SET DEFAULT nextval('public.cities_id_seq'::regclass);
 
 
@@ -3321,6 +3374,14 @@ ALTER TABLE ONLY public.campaigns
 
 
 --
+-- Name: case_coordinators case_coordinators_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.case_coordinators
+    ADD CONSTRAINT case_coordinators_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: cities cities_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3893,6 +3954,20 @@ CREATE INDEX idx_donees_city ON public.donees USING btree (city_id);
 
 
 --
+-- Name: idx_case_coordinators_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_case_coordinators_active ON public.case_coordinators USING btree (active);
+
+
+--
+-- Name: idx_case_coordinators_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_case_coordinators_name ON public.case_coordinators USING btree (name);
+
+
+--
 -- Name: idx_donees_name; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -4380,6 +4455,10 @@ ALTER TABLE ONLY public.attendance_logs
 --
 -- Name: cities cities_district_id_districts_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
+
+ALTER TABLE ONLY public.case_coordinators
+    ADD CONSTRAINT case_coordinators_city_id_cities_id_fk FOREIGN KEY (city_id) REFERENCES public.cities(id) ON DELETE SET NULL;
+
 
 ALTER TABLE ONLY public.cities
     ADD CONSTRAINT cities_district_id_districts_id_fk FOREIGN KEY (district_id) REFERENCES public.districts(id) ON DELETE CASCADE;

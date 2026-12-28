@@ -488,6 +488,58 @@ export function printThermal(
   w.document.close();
 }
 
+/** Raw foreign-key field → the row key holding its human-readable name. */
+const FK_NAME_KEYS: Record<string, string> = {
+  countryId: "countryName",
+  provinceId: "provinceName",
+  districtId: "districtName",
+  cityId: "cityName",
+  areaId: "areaName",
+};
+
+/**
+ * Name key for a foreign-key field (`countryId` → `countryName`,
+ * `caseCoordinatorId` → `caseCoordinatorName`).
+ */
+export function foreignNameKey(key: string): string {
+  if (FK_NAME_KEYS[key]) return FK_NAME_KEYS[key];
+  return key.length > 2 && key.endsWith("Id") ? `${key.slice(0, -2)}Name` : "";
+}
+
+/**
+ * Row key that holds the human-readable value of a foreign key, if the row has
+ * one (`countryId` → `countryName`, `caseCoordinatorId` → `caseCoordinator`).
+ * Returns "" when the id is all the row carries.
+ */
+export function fkLabelKey(row: Record<string, unknown>, key: string): string {
+  const nameKey = foreignNameKey(key);
+  if (!nameKey) return "";
+  if (nameKey in row) return nameKey;
+  const base = key.slice(0, -2);
+  return base in row ? base : "";
+}
+
+/**
+ * Printable value of one person field.
+ *
+ * WHY: persons store foreign keys (`countryId`, `cityId`, …). A printed form must
+ * show "Pakistan" / "Lahore", never the numeric id, so a `…Id` field resolves to
+ * its `…Name` sibling (falling back to a denormalised label of the same name)
+ * and prints "-" when nothing resolves.
+ */
+export function personFieldValue(
+  person: Record<string, unknown>,
+  key: string
+): string {
+  const nameKey = foreignNameKey(key);
+  if (!nameKey) return cellToText(person[key]);
+
+  const labelKey = fkLabelKey(person, key);
+  if (!labelKey) return "";
+  const value = cellToText(person[labelKey]);
+  return /^\d+$/.test(value) ? "" : value;
+}
+
 export function printPersonForm(
   kind: "Donor" | "Donee",
   person: Record<string, unknown>,
@@ -499,7 +551,7 @@ export function printPersonForm(
         .map(
           (field) =>
             `<div class="kv"><span class="k">${escapeHtml(field.label)}:</span><span>${escapeHtml(
-              cellToText(person[field.key]) || "-"
+              personFieldValue(person, field.key) || "-"
             )}</span></div>`
         )
         .join("");
