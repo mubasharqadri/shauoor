@@ -2,6 +2,7 @@ export const PERMISSION_MODULES = [
   { key: "dashboard", label: "ERP Dashboard", group: "Overview" },
   { key: "donors", label: "Donors", group: "Donations" },
   { key: "donees", label: "Donees", group: "Donations" },
+  { key: "case_coordinators", label: "Case Coordinators", group: "Donations" },
   { key: "receipts", label: "Donation Receipts", group: "Donations" },
   { key: "disbursements", label: "Disbursements", group: "Donations" },
   { key: "campaigns", label: "CRM Campaigns", group: "CRM" },

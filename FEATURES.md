@@ -4,10 +4,10 @@
 >
 > <!-- SYNC:METRICS:START -->
 - **Node.js Target:** `24.14.1` (`.nvmrc` / `.node-version`) · **TypeScript Target:** `ES2024`
-- **Framework:** Next.js `16.2.6` (App Router + `(erp)` server-layout auth guard) · React `19.2.6` · Tailwind CSS `4.1.17`
-- **Database:** PostgreSQL + Drizzle ORM `0.45.2` (`pg` `8.20.0`)
-- **Scale:** `45` PostgreSQL tables · `103` explicit Drizzle indexes (`148` total PG indexes) · `92` API route handlers · `50` UI pages · `169` source files under `src/`
-- **Last Synced:** `2026-11-22`
+- **Framework:** Next.js `^16.5.3` (App Router + `(erp)` server-layout auth guard) · React `^19.3.1` · Tailwind CSS `^4.3.5`
+- **Database:** PostgreSQL + Drizzle ORM `^0.45.4` (`pg` `^8.23.1`)
+- **Scale:** `46` PostgreSQL tables · `105` explicit Drizzle indexes (`151` total PG indexes) · `99` API route handlers · `51` UI pages · `199` source files under `src/`
+- **Last Synced:** `2026-12-28`
 <!-- SYNC:METRICS:END -->
 
 ---
@@ -99,19 +99,25 @@
 ## 6. Donations Module
 
 ### 6.1 Donors (`/donations/donors` · `/api/donations/donors`)
-- Full CRUD modal organized in 6 sections: **Identity** (photo upload, CNIC, guardian, gender, DOB, occupation, religion, blood group), **Membership & Tax** (auto-suggest next membership no + live duplicate check, NTN, STN), **Cascading Location** (`Country → Province → District → City → Area` with inline area creation), **Contact**, **Support & Portal Credentials** (`portalEmail`, password reset, `portalActive`), and **Destitute Reference**.
+- Full CRUD modal organized in 7 sections: **Identity** (photo upload, CNIC, guardian, gender, DOB, occupation, religion, nationality, blood group), **Membership & Tax** (auto-suggest next membership no + live duplicate check, NTN, STN), **Cascading Location** (`Country → Province → District → City → Area` with inline area creation), **Contact**, **Support & Portal Credentials** (`portalEmail`, password reset, `portalActive`), **Destitute Reference**, and **Remarks**.
+- Nationality and remarks are real record fields: visible in the list columns, included in Excel/CSV/PDF exports, and carried onto the printed registration form — which prints geography **names** (country, province, district, city, area), never ids.
 - Search, type/support filters, Excel/PDF/CSV export, A4 list print (Portrait/Landscape toggle), A4 registration form print with 4 signature lines, CSV template & import, and per-row audit history.
 
 ### 6.2 Donees (`/donations/donees` · `/api/donations/donees`)
-- Full CRUD organized in 6 sections: **Identity** (donee type, category, problem type, case status, photo, 30+ nationalities, qualifications, occupations), **Contact & Cascading Location**, **Registration** (membership suggest + duplicate check), **Family Survey** (home status, work ability, men/women/boy/girl counts, family & personal income), **Case & Verification**, and **Bank Details**.
+- Full CRUD organized in 7 sections: **Identity** (donee type, category, problem type, case status, photo, 30+ nationalities, qualifications, occupations), **Contact & Cascading Location** (phone plus **mobile no**), **Registration** (membership no, **membership date**, duplicate check), **Family Survey** (home status, work ability, men/women/boy/girl counts, family & personal income), **Case & Verification** (searchable **Case Coordinator** dropdown fed by the Case Coordinators register), **Bank Details**, and **Remarks**.
+- Donee lists, exports and the printed registration form resolve geography ids to names and show the coordinator by name.
 
-### 6.3 Donation Receipts (`/donations/receipts` · `/api/donations/receipts`)
+### 6.3 Case Coordinators (`/donations/case-coordinators` · `/api/donations/case-coordinators`)
+- Standalone register of the field officers who own beneficiary cases: code, name, designation, CNIC, city (searchable lookup), mobile/phone/email, address, active flag and remarks.
+- Backs the searchable **Case Coordinator** dropdown on the Donee form (`/api/options?entity=caseCoordinators`); picking one stores the coordinator id **and** the coordinator name on the donee.
+
+### 6.4 Donation Receipts (`/donations/receipts` · `/api/donations/receipts`)
 - Master-detail receipt creation with multiple beneficiary detail lines and fund restriction toggle.
 - **Month-Wise Auto-Distribution**: `splitByMonth()` automatically splits `fromDate → toDate` ranges into equal monthly entries in `donation_distributions`.
 - **Automatic Double-Entry Voucher Posting**: Automatically posts `CRV` (Cash Receipt) or `BRV` (Bank Receipt) — `Dr Cash/Bank`, `Cr Donation Income / Zakat Income` with donor partner subledger link.
 - Actions: View details + monthly schedule, A4 Receipt Print, 80mm Thermal Print, Email PDF to donor (logged to `email_outbox`), Cancel (cancels linked voucher too), and Delete.
 
-### 6.4 Disbursements (`/donations/disbursements` · `/api/donations/disbursements`)
+### 6.5 Disbursements (`/donations/disbursements` · `/api/donations/disbursements`)
 - Batch → lines workflow (`draft → approved → paid / cancelled`) linking back to source donor receipts, donees, and cost centers.
 - Workflow timestamps & staff tracking (`generatedBy`, `approvedBy`, `proceededBy`).
 - Marking a batch **Paid** automatically posts a `CPV` or `BPV` payment voucher (`Dr Welfare Relief Expense`, `Cr Cash/Bank`).
@@ -218,8 +224,8 @@ Implemented in `src/lib/exports.ts` & `src/components/ExportButtons.tsx`:
 ## 16. Database Schema Inventory (Auto-Synced)
 
 <!-- SYNC:TABLES:START -->
-**45 PostgreSQL Tables (`103` explicit Drizzle indexes):**
-1. `companies` · 2. `countries` · 3. `provinces` · 4. `districts` · 5. `cities` · 6. `areas` · 7. `cost_centers` · 8. `roles` · 9. `users` · 10. `audit_logs` · 11. `donors` · 12. `donees` · 13. `accounts` · 14. `vouchers` · 15. `voucher_lines` · 16. `voucher_analytical_lines` · 17. `donation_receipts` · 18. `donation_receipt_lines` · 19. `donation_distributions` · 20. `disbursement_batches` · 21. `disbursement_lines` · 22. `campaigns` · 23. `leads` · 24. `employees` · 25. `attendance_logs` · 26. `remote_work_requests` · 27. `leave_requests` · 28. `tax_slabs` · 29. `salary_runs` · 30. `salary_slips` · 31. `employee_advances` · 32. `employee_loans` · 33. `vendors` · 34. `volunteers` · 35. `missions` · 36. `mission_assignments` · 37. `mission_results` · 38. `posts` · 39. `media_assets` · 40. `contact_messages` · 41. `site_pages` · 42. `email_outbox` · 43. `mission_types_custom` · 44. `nadra_records` · 45. `donor_impact_links`
+**46 PostgreSQL Tables (`105` explicit Drizzle indexes):**
+1. `companies` · 2. `countries` · 3. `provinces` · 4. `districts` · 5. `cities` · 6. `areas` · 7. `cost_centers` · 8. `roles` · 9. `users` · 10. `audit_logs` · 11. `donors` · 12. `donees` · 13. `case_coordinators` · 14. `accounts` · 15. `vouchers` · 16. `voucher_lines` · 17. `voucher_analytical_lines` · 18. `donation_receipts` · 19. `donation_receipt_lines` · 20. `donation_distributions` · 21. `disbursement_batches` · 22. `disbursement_lines` · 23. `campaigns` · 24. `leads` · 25. `employees` · 26. `attendance_logs` · 27. `remote_work_requests` · 28. `leave_requests` · 29. `tax_slabs` · 30. `salary_runs` · 31. `salary_slips` · 32. `employee_advances` · 33. `employee_loans` · 34. `vendors` · 35. `volunteers` · 36. `missions` · 37. `mission_assignments` · 38. `mission_results` · 39. `posts` · 40. `media_assets` · 41. `contact_messages` · 42. `site_pages` · 43. `email_outbox` · 44. `mission_types_custom` · 45. `nadra_records` · 46. `donor_impact_links`
 <!-- SYNC:TABLES:END -->
 
 ---

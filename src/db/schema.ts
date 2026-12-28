@@ -192,6 +192,7 @@ export const donors = pgTable(
     gender: text("gender").default("Male"),
     dob: text("dob").default(""),
     occupation: text("occupation").default(""),
+    nationality: text("nationality").default("Pakistani"),
     religion: text("religion").default("Islam"),
     bloodGroup: text("blood_group").default(""),
     membershipNo: text("membership_no").default(""),
@@ -220,6 +221,7 @@ export const donors = pgTable(
     portalEmail: text("portal_email").default(""),
     passwordHash: text("password_hash").default(""),
     portalActive: boolean("portal_active").default(false).notNull(),
+    remarks: text("remarks").default(""),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
@@ -253,6 +255,7 @@ export const donees = pgTable(
     occupation: text("occupation").default("Homemaker"),
     contactPerson: text("contact_person").default(""),
     phone: text("phone").default(""),
+    mobile: text("mobile").default(""),
     email: text("email").default(""),
     countryId: integer("country_id").references(() => countries.id, { onDelete: "set null" }),
     provinceId: integer("province_id").references(() => provinces.id, { onDelete: "set null" }),
@@ -263,6 +266,7 @@ export const donees = pgTable(
     stn: text("stn").default(""),
     ntn: text("ntn").default(""),
     membershipNo: text("membership_no").default(""),
+    membershipDate: text("membership_date").default(""),
     registeredNo: text("registered_no").default(""),
     homeStatus: text("home_status").default("Rented"),
     familyMembers: integer("family_members").default(1),
@@ -277,9 +281,11 @@ export const donees = pgTable(
     introducer: text("introducer").default(""),
     introducerPhone: text("introducer_phone").default(""),
     caseCoordinator: text("case_coordinator").default(""),
+    caseCoordinatorId: integer("case_coordinator_id"),
     accountTitle: text("account_title").default(""),
     accountNo: text("account_no").default(""),
     bankName: text("bank_name").default(""),
+    remarks: text("remarks").default(""),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at").defaultNow().notNull(),
   },
@@ -288,6 +294,31 @@ export const donees = pgTable(
     index("idx_donees_status").on(t.status),
     index("idx_donees_category").on(t.category),
     index("idx_donees_city").on(t.cityId),
+  ]
+);
+
+// 28b. Case Coordinators (field officers who own beneficiary cases)
+export const caseCoordinators = pgTable(
+  "case_coordinators",
+  {
+    id: serial("id").primaryKey(),
+    code: text("code").default(""),
+    name: text("name").notNull(),
+    designation: text("designation").default(""),
+    phone: text("phone").default(""),
+    mobile: text("mobile").default(""),
+    email: text("email").default(""),
+    cnic: text("cnic").default(""),
+    cityId: integer("city_id").references(() => cities.id, { onDelete: "set null" }),
+    address: text("address").default(""),
+    active: boolean("active").default(true).notNull(),
+    remarks: text("remarks").default(""),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at").defaultNow().notNull(),
+  },
+  (t) => [
+    index("idx_case_coordinators_name").on(t.name),
+    index("idx_case_coordinators_active").on(t.active),
   ]
 );
 

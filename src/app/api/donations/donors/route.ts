@@ -2,13 +2,24 @@ import { donors } from "@/db/schema";
 import { createCrudHandlers } from "@/lib/crud";
 import { hashPassword } from "@/lib/crypto";
 import { db } from "@/db";
+import { attachGeoNames } from "@/lib/person-geo";
 import { eq } from "drizzle-orm";
 
 const h = createCrudHandlers({
   table: donors,
   module: "donors",
   label: "Donor",
-  searchFields: ["name", "membershipNo", "cnic", "mobile", "email", "donorType"],
+  searchFields: [
+    "name",
+    "membershipNo",
+    "cnic",
+    "mobile",
+    "email",
+    "donorType",
+    "nationality",
+  ],
+  enrichRows: (rows) => attachGeoNames(rows),
+  enrichRow: async (row) => (await attachGeoNames([row]))[0],
   sanitizeRow: (r) => {
     const copy = { ...r };
     delete copy.passwordHash;

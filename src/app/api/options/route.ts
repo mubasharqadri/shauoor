@@ -5,6 +5,7 @@ import {
   areas,
   campaigns,
   cities,
+  caseCoordinators,
   costCenters,
   countries,
   districts,
@@ -59,15 +60,37 @@ const ENTITIES: Record<string, OptionEntity> = {
     module: "donors",
     table: donors,
     label: donors.name,
-    searchColumns: [donors.name, donors.membershipNo, donors.cnic, donors.mobile],
+    searchColumns: [
+      donors.name,
+      donors.membershipNo,
+      donors.registeredNo,
+      donors.cnic,
+      donors.mobile,
+      donors.nationality,
+    ],
     orderBy: donors.name,
   },
   donees: {
     module: "donees",
     table: donees,
     label: donees.name,
-    searchColumns: [donees.name, donees.membershipNo, donees.cnic, donees.guardianName],
+    searchColumns: [donees.name, donees.membershipNo, donees.cnic, donees.mobile],
     orderBy: donees.name,
+  },
+  caseCoordinators: {
+    // Guarded by `donees`: the dropdown lives on the Donee form, so anyone who
+    // may edit a donee must be able to read the coordinator register.
+    module: "donees",
+    table: caseCoordinators,
+    label: caseCoordinators.name,
+    searchColumns: [
+      caseCoordinators.name,
+      caseCoordinators.code,
+      caseCoordinators.designation,
+      caseCoordinators.mobile,
+      caseCoordinators.phone,
+    ],
+    orderBy: caseCoordinators.name,
   },
   vendors: {
     module: "vendors",
@@ -200,7 +223,13 @@ function extraSelectFor(entity: string) {
     case "donors":
       return { sub1: donors.membershipNo, sub2: donors.donorType, sub3: donors.mobile };
     case "donees":
-      return { sub1: donees.membershipNo, sub2: donees.category, sub3: donees.guardianName };
+      return { sub1: donees.membershipNo, sub2: donees.category, sub3: donees.mobile };
+    case "caseCoordinators":
+      return {
+        sub1: caseCoordinators.code,
+        sub2: caseCoordinators.designation,
+        sub3: caseCoordinators.mobile,
+      };
     case "vendors":
       return { sub1: vendors.vendorType, sub2: vendors.ntn, sub3: EMPTY };
     case "employees":

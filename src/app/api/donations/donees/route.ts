@@ -1,13 +1,26 @@
 import { donees } from "@/db/schema";
 import { createCrudHandlers } from "@/lib/crud";
 import { db } from "@/db";
+import { attachGeoNames } from "@/lib/person-geo";
 import { eq } from "drizzle-orm";
 
 const h = createCrudHandlers({
   table: donees,
   module: "donees",
   label: "Donee",
-  searchFields: ["name", "membershipNo", "cnic", "category", "problemType", "status", "phone"],
+  searchFields: [
+    "name",
+    "membershipNo",
+    "cnic",
+    "category",
+    "problemType",
+    "status",
+    "phone",
+    "mobile",
+    "caseCoordinator",
+  ],
+  enrichRows: (rows) => attachGeoNames(rows),
+  enrichRow: async (row) => (await attachGeoNames([row]))[0],
   beforeCreate: async (b) => {
     const copy: Record<string, unknown> = { ...b };
     if (copy.membershipNo) {

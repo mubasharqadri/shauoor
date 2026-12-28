@@ -47,6 +47,10 @@ const config: CrudPageConfig = {
     problemType: "Widow Support",
     status: "Active",
     phone: "0300-7766554",
+    mobile: "0300-7766554",
+    membershipDate: "2026-01-15",
+    caseCoordinator: "Ayesha Khan",
+    remarks: "Widow with three school-going children",
   },
   columns: [
     { key: "membershipNo", label: "Case / Reg No" },
@@ -72,6 +76,8 @@ const config: CrudPageConfig = {
       ),
     },
     { key: "phone", label: "Phone" },
+    { key: "mobile", label: "Mobile" },
+    { key: "caseCoordinator", label: "Case Coordinator" },
     { key: "familyMembers", label: "Family Size" },
   ],
   sections: [
@@ -99,6 +105,7 @@ const config: CrudPageConfig = {
       fields: [
         { key: "contactPerson", label: "Contact Person", type: "text" },
         { key: "phone", label: "Phone", type: "text" },
+        { key: "mobile", label: "Mobile No", type: "text" },
         { key: "email", label: "Email", type: "email" },
         { key: "countryId", label: "Country", type: "country" },
         { key: "provinceId", label: "Province", type: "province" },
@@ -114,6 +121,7 @@ const config: CrudPageConfig = {
       title: "Registration",
       fields: [
         { key: "membershipNo", label: "Membership No", type: "membership" },
+        { key: "membershipDate", label: "Membership Date", type: "date" },
         { key: "registeredNo", label: "Registered Case No", type: "text" },
       ],
     },
@@ -134,7 +142,14 @@ const config: CrudPageConfig = {
     {
       title: "Case & Verification",
       fields: [
-        { key: "caseCoordinator", label: "Case Coordinator", type: "text" },
+        {
+          key: "caseCoordinatorId",
+          label: "Case Coordinator",
+          type: "lookup",
+          lookupEntity: "caseCoordinators",
+          lookupLabelKey: "caseCoordinator",
+          lookupPlaceholder: "Search case coordinators...",
+        },
         { key: "introducer", label: "Introducer", type: "text" },
         { key: "introducerPhone", label: "Introducer Phone", type: "text" },
         { key: "caseHistory", label: "Case History", type: "textarea", colSpan: 2 },
@@ -147,6 +162,10 @@ const config: CrudPageConfig = {
         { key: "accountNo", label: "Account Number", type: "text" },
         { key: "bankName", label: "Bank Name", type: "text" },
       ],
+    },
+    {
+      title: "Remarks",
+      fields: [{ key: "remarks", label: "Remarks", type: "textarea", colSpan: 2 }],
     },
   ],
 };

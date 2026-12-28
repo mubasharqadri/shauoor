@@ -4,10 +4,10 @@
 
 <!-- SYNC:METRICS:START -->
 - **Node.js Target:** `24.14.1` (`.nvmrc` / `.node-version`) · **TypeScript Target:** `ES2024`
-- **Framework:** Next.js `16.2.6` (App Router + `(erp)` server-layout auth guard) · React `19.2.6` · Tailwind CSS `4.1.17`
-- **Database:** PostgreSQL + Drizzle ORM `0.45.2` (`pg` `8.20.0`)
-- **Scale:** `45` PostgreSQL tables · `103` explicit Drizzle indexes (`148` total PG indexes) · `92` API route handlers · `50` UI pages · `169` source files under `src/`
-- **Last Synced:** `2026-11-22`
+- **Framework:** Next.js `^16.5.3` (App Router + `(erp)` server-layout auth guard) · React `^19.3.1` · Tailwind CSS `^4.3.5`
+- **Database:** PostgreSQL + Drizzle ORM `^0.45.4` (`pg` `^8.23.1`)
+- **Scale:** `46` PostgreSQL tables · `105` explicit Drizzle indexes (`151` total PG indexes) · `99` API route handlers · `51` UI pages · `199` source files under `src/`
+- **Last Synced:** `2026-12-28`
 <!-- SYNC:METRICS:END -->
 
 ---
@@ -270,29 +270,49 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 ## 14. Live Auto-Synced Codebase Inventory
 
 <!-- SYNC:INVENTORY:START -->
-### Libraries (`src/lib/` — 11 files)
+### Libraries (`src/lib/` — 25 files)
 - `src/lib/access.ts`
+- `src/lib/api-errors.ts`
 - `src/lib/audit.ts`
 - `src/lib/crud.ts`
 - `src/lib/crypto.ts`
+- `src/lib/csv.ts`
+- `src/lib/disbursements.ts`
 - `src/lib/exports.ts`
 - `src/lib/financials.ts`
+- `src/lib/general-ledger.ts`
+- `src/lib/geo-import.ts`
+- `src/lib/geo-templates.ts`
+- `src/lib/http.ts`
 - `src/lib/jwt.ts`
+- `src/lib/list-query.ts`
+- `src/lib/name-match.ts`
 - `src/lib/options.ts`
 - `src/lib/permissions.ts`
+- `src/lib/person-geo.ts`
 - `src/lib/portalAuth.ts`
 - `src/lib/posting.ts`
+- `src/lib/receipts.ts`
+- `src/lib/route-handler.ts`
+- `src/lib/spreadsheet.ts`
+- `src/lib/table-schema.ts`
 
-### Shared Components (`src/components/` — 10 files)
+### Shared Components (`src/components/` — 16 files)
+- `src/components/AppImage.tsx`
 - `src/components/AreaSelect.tsx`
 - `src/components/CnicNadraInput.tsx`
 - `src/components/CrudPage.tsx`
+- `src/components/EntrySuccessActions.tsx`
 - `src/components/ErpShell.tsx`
 - `src/components/ExportButtons.tsx`
 - `src/components/ImportModal.tsx`
+- `src/components/LookupSelect.tsx`
+- `src/components/Pagination.tsx`
 - `src/components/Providers.tsx`
 - `src/components/PublicFooter.tsx`
 - `src/components/PublicNavbar.tsx`
+- `src/components/RecordViewDialog.tsx`
+- `src/components/ShareActions.tsx`
 - `src/components/VoucherViewDialog.tsx`
 
 ### Database Layer (`src/db/` & `database/` — 5 files)
@@ -302,9 +322,10 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 - `database/import-db.mjs`
 - `database/shauoor_ngo_complete.sql`
 
-### UI Pages (`src/app/**/page.tsx` — 50 routes)
+### UI Pages (`src/app/**/page.tsx` — 51 routes)
 - `/accounting/accounts` (`src/app/(erp)/accounting/accounts/page.tsx`)
 - `/accounting/analytical` (`src/app/(erp)/accounting/analytical/page.tsx`)
+- `/accounting/general-ledger` (`src/app/(erp)/accounting/general-ledger/page.tsx`)
 - `/accounting/partners` (`src/app/(erp)/accounting/partners/page.tsx`)
 - `/accounting/reports` (`src/app/(erp)/accounting/reports/page.tsx`)
 - `/accounting/vouchers` (`src/app/(erp)/accounting/vouchers/page.tsx`)
@@ -312,12 +333,12 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 - `/administration/roles` (`src/app/(erp)/administration/roles/page.tsx`)
 - `/administration/users` (`src/app/(erp)/administration/users/page.tsx`)
 - `/crm/campaigns` (`src/app/(erp)/crm/campaigns/page.tsx`)
-- `/crm/campaings` (`src/app/(erp)/crm/campaings/page.tsx`)
 - `/crm/leads` (`src/app/(erp)/crm/leads/page.tsx`)
 - `/crm/reports` (`src/app/(erp)/crm/reports/page.tsx`)
 - `/dashboard` (`src/app/(erp)/dashboard/page.tsx`)
 - `/database/backup` (`src/app/(erp)/database/backup/page.tsx`)
 - `/database/upload` (`src/app/(erp)/database/upload/page.tsx`)
+- `/donations/case-coordinators` (`src/app/(erp)/donations/case-coordinators/page.tsx`)
 - `/donations/disbursements` (`src/app/(erp)/donations/disbursements/page.tsx`)
 - `/donations/donees` (`src/app/(erp)/donations/donees/page.tsx`)
 - `/donations/donors` (`src/app/(erp)/donations/donors/page.tsx`)
@@ -354,10 +375,11 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 - `/volunteer` (`src/app/volunteer/page.tsx`)
 - `/volunteer/register` (`src/app/volunteer/register/page.tsx`)
 
-### API Route Handlers (`src/app/api/**/route.ts` — 92 routes)
+### API Route Handlers (`src/app/api/**/route.ts` — 99 routes)
 - `/api/accounting/accounts/[id]`
 - `/api/accounting/accounts`
 - `/api/accounting/analytical`
+- `/api/accounting/general-ledger`
 - `/api/accounting/partners`
 - `/api/accounting/reports`
 - `/api/accounting/vouchers/[id]`
@@ -379,6 +401,9 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 - `/api/dashboard`
 - `/api/database/backup`
 - `/api/database/upload`
+- `/api/donations/case-coordinators/[id]`
+- `/api/donations/case-coordinators`
+- `/api/donations/disbursements/[id]/email`
 - `/api/donations/disbursements/[id]`
 - `/api/donations/disbursements`
 - `/api/donations/donees/[id]`
@@ -409,9 +434,12 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 - `/api/hrm/reports`
 - `/api/hrm/salaries/generate`
 - `/api/hrm/salaries`
+- `/api/hrm/salaries/slips/[id]`
 - `/api/hrm/salaries/tax-slabs`
 - `/api/media/[id]`
 - `/api/media`
+- `/api/notify`
+- `/api/options`
 - `/api/portal/donor/dashboard`
 - `/api/portal/donor/login`
 - `/api/portal/donor/logout`
@@ -429,6 +457,7 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 - `/api/public/missions`
 - `/api/public/stories`
 - `/api/public/transparency`
+- `/api/schema/columns`
 - `/api/setup/areas/[id]`
 - `/api/setup/areas`
 - `/api/setup/cities/[id]`
@@ -441,7 +470,6 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 - `/api/setup/countries`
 - `/api/setup/districts/[id]`
 - `/api/setup/districts`
-- `/api/setup/locations`
 - `/api/setup/provinces/[id]`
 - `/api/setup/provinces`
 - `/api/upload`
