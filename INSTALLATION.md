@@ -398,6 +398,26 @@ npm run build
 node scripts/cleanup-legacy-routes.mjs && npm install && npm run build
 ```
 
+#### "The database schema is out of date" / lists fail to load after an upgrade
+
+Every release that adds columns or tables must be pushed to the database, otherwise a page
+that selects those columns fails (for example the Donees page showing
+*"Failed to fetch Donee records."*). The API now reports this explicitly:
+
+> The database schema is out of date, so this screen cannot load. Missing: donees.mobile.
+> Run "npx drizzle-kit push" against the live database (or apply the files in database/patches/), then reload.
+
+Fix it — with the app's `.env` (containing `DATABASE_URL`) present, from the project folder:
+
+```bash
+npx drizzle-kit push
+```
+
+If you cannot run Node tooling on the server (shared hosting, phpPgAdmin/pgAdmin only), apply the
+matching SQL patch by hand instead, e.g. `database/patches/2026-12-28-donations-fields-and-case-coordinators.sql`.
+
+Then reload the ERP — no rebuild or restart is required.
+
 > **Best practice:** update with `git pull` (Git removes moved/deleted files automatically) or extract each new release into a **fresh empty folder** and copy only your `.env` across.
 
 ### Option D — Railway / Render (Long-running Node server)
