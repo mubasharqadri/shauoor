@@ -11,6 +11,19 @@ interface PgError extends Error {
   detail?: string;
 }
 
+/**
+ * Codes that mean "the database schema is older than the code" — a column,
+ * table or function the query needs does not exist yet. On its own this shows
+ * up as a useless "failed to fetch" message, so it gets its own guidance.
+ */
+const SCHEMA_DRIFT_CODES = new Set([
+  "42703", // undefined_column
+  "42P01", // undefined_table
+  "42883", // undefined_function
+  "42704", // undefined_object
+  "3F000", // invalid_schema_name
+]);
+
 const CONSTRAINT_MESSAGES: Record<string, string> = {
   "23505": "This value already exists. Please use a unique value.",
   "23503":
@@ -84,9 +97,46 @@ function isPostgresError(err: unknown): err is PgError {
   return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code);
 }
 
+/**
+ * Walks the error `cause` chain and returns the first PostgreSQL driver error.
+ * Drizzle wraps driver failures in `DrizzleQueryError`, so the SQLSTATE code
+ * lives one (or more) levels down — without this walk every database problem
+ * degrades to the caller's generic fallback message.
+ */
+function findPostgresError(err: unknown): PgError | null {
+  let current: unknown = err;
+  for (let depth = 0; depth < 5 && current; depth += 1) {
+    if (isPostgresError(current)) return current;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return null;
+}
+
 /** Returns true when the error is a PostgreSQL unique-violation. */
 export function isUniqueViolation(err: unknown): boolean {
-  return isPostgresError(err) && err.code === "23505";
+  return findPostgresError(err)?.code === "23505";
+}
+
+/** "column \"mobile\" of relation \"donees\"…" → "donees.mobile" (for the hint). */
+function missingObjectName(message: string): string {
+  const column = /column "([^"]+)" of relation "([^"]+)"/i.exec(message);
+  if (column) return `${column[2]}.${column[1]}`;
+  const relation = /relation "([^"]+)" does not exist/i.exec(message);
+  if (relation) return relation[1];
+  const object = /(?:function|type) "([^"]+)"/i.exec(message);
+  if (object) return object[1];
+  return "";
+}
+
+/** Actionable message for a database that is behind the deployed code. */
+function schemaDriftMessage(err: PgError): string {
+  const missing = missingObjectName(err.message ?? "");
+  const detail = missing ? ` Missing: ${missing}.` : "";
+  return (
+    "The database schema is out of date, so this screen cannot load." +
+    detail +
+    " Run \"npx drizzle-kit push\" against the live database (or apply the files in database/patches/), then reload."
+  );
 }
 
 /**
@@ -104,9 +154,15 @@ export function toUserMessage(err: unknown, fallback: string): string {
     return "Cannot reach the database right now. Check that PostgreSQL is running and DATABASE_URL is correct, then try again.";
   }
 
-  if (isPostgresError(err)) {
-    const mapped = CONSTRAINT_MESSAGES[err.code as string];
+  const pgError = findPostgresError(err);
+  if (pgError) {
+    const code = String(pgError.code);
+    if (SCHEMA_DRIFT_CODES.has(code)) return schemaDriftMessage(pgError);
+    const mapped = CONSTRAINT_MESSAGES[code];
     if (mapped) return mapped;
+    if (code === "42501") {
+      return "The database user is not allowed to read or change this record. Check its permissions (GRANT) on the database.";
+    }
     return fallback;
   }
 

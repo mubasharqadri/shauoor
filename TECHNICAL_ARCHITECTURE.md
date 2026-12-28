@@ -315,11 +315,12 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 - `src/components/ShareActions.tsx`
 - `src/components/VoucherViewDialog.tsx`
 
-### Database Layer (`src/db/` & `database/` — 5 files)
+### Database Layer (`src/db/` & `database/` — 6 files)
 - `src/db/index.ts`
 - `src/db/schema.ts`
 - `src/db/seed.ts`
 - `database/import-db.mjs`
+- `database/patches/2026-12-28-donations-fields-and-case-coordinators.sql`
 - `database/shauoor_ngo_complete.sql`
 
 ### UI Pages (`src/app/**/page.tsx` — 51 routes)
