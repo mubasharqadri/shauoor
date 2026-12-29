@@ -31,6 +31,8 @@ export default function ExportButtons({
   fetchRows,
   thermalBuilder,
   printBuilder,
+  pdfColumns,
+  printColumns,
   appendSchemaColumns = true,
   showOrientationToggle = true,
 }: {
@@ -66,6 +68,14 @@ export default function ExportButtons({
     columns: ExportColumn[],
     orientation: "portrait" | "landscape"
   ) => PrintReportOptions;
+  /**
+   * Curated column list for the **PDF** export. Falls back to the full column
+   * set, so pass the page's important columns to keep PDFs short and readable
+   * while Excel still exports everything.
+   */
+  pdfColumns?: ExportColumn[];
+  /** Curated column list for the **Print A4** output (same idea as `pdfColumns`). */
+  printColumns?: ExportColumn[];
   /**
    * When `false`, only the `columns` prop is exported — used by pages that show
    * a curated, document-ready list instead of every table column.
@@ -153,7 +163,9 @@ export default function ExportButtons({
         type="button"
         disabled={busy}
         onClick={() =>
-          run("PDF", (data) => exportPDF(title, buildColumns(data), data, orientation))
+          run("PDF", (data) =>
+            exportPDF(title, pdfColumns ?? buildColumns(data), data, orientation)
+          )
         }
         className={`${buttonClass} hover:bg-rose-50 hover:text-rose-800 hover:border-rose-200`}
       >
@@ -174,7 +186,7 @@ export default function ExportButtons({
         disabled={busy}
         onClick={() =>
           run("Print", (data) => {
-            const columnsForPrint = buildColumns(data);
+            const columnsForPrint = printColumns ?? pdfColumns ?? buildColumns(data);
             if (printBuilder) {
               printReport(printBuilder(data, columnsForPrint, orientation));
               return;

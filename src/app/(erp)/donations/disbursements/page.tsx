@@ -11,7 +11,7 @@ import ImportModal from "@/components/ImportModal";
 import EntrySuccessActions from "@/components/EntrySuccessActions";
 import ShareActions from "@/components/ShareActions";
 import { useToast } from "@/components/Providers";
-import { formatNum, printDisbursementA4 } from "@/lib/exports";
+import { formatNum, printDisbursementA4, reservePrintWindow } from "@/lib/exports";
 import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
@@ -286,17 +286,55 @@ export default function DisbursementsPage() {
     setUnresolved([]);
   };
 
-  const batchForPrint = (b: BatchRow, paper: "A4" | "A5" = "A4") =>
+  /**
+   * Opens the batch detail dialog with its beneficiary lines.
+   * Grid rows are light (no lines), so the dialog hydrates from the detail API.
+   */
+  const openViewBatch = async (b: BatchRow) => {
+    setViewBatch(b);
+    if (b.lines && b.lines.length > 0) return;
+    try {
+      const res = await fetch(`/api/donations/disbursements/${b.id}`);
+      const json = await readJson(res);
+      if (res.ok && json.row) setViewBatch({ ...b, ...(json.row as BatchRow) });
+    } catch {
+      /* keep the light row; print hydrates on demand */
+    }
+  };
+
+  /**
+   * Prints one batch sheet.
+   *
+   * Grid rows do not carry their beneficiary lines, so a row coming from the
+   * list is hydrated from `/api/donations/disbursements/:id` before printing —
+   * otherwise the sheet would print an empty table.
+   */
+  const batchForPrint = async (b: BatchRow, paper: "A4" | "A5" = "A4") => {
+    // Reserve the tab while the click still counts as a user gesture.
+    const target = reservePrintWindow();
+    let batch = b;
+    if (!batch.lines || batch.lines.length === 0) {
+      try {
+        const res = await fetch(`/api/donations/disbursements/${b.id}`);
+        const json = await readJson(res);
+        if (res.ok && json.row) batch = { ...b, ...(json.row as BatchRow) };
+        else if (!res.ok) toast(json.error || "Could not load the batch lines.", "error");
+      } catch {
+        target?.close();
+        toast("Could not load the batch lines. Check the connection and try again.", "error");
+        return;
+      }
+    }
     printDisbursementA4(
       {
-        batchNo: b.batchNo,
-        title: b.title,
-        batchDate: b.batchDate,
-        programName: b.programName,
-        voucherNo: b.voucherNo,
-        status: b.status,
-        totalAmount: Number(b.totalAmount),
-        lines: (b.lines || []).map((l) => ({
+        batchNo: batch.batchNo,
+        title: batch.title,
+        batchDate: batch.batchDate,
+        programName: batch.programName,
+        voucherNo: batch.voucherNo,
+        status: batch.status,
+        totalAmount: Number(batch.totalAmount),
+        lines: (batch.lines || []).map((l) => ({
           receiptNo: l.receiptNo,
           donorName: l.donorName,
           doneeName: l.doneeName,
@@ -305,8 +343,9 @@ export default function DisbursementsPage() {
           paidAmount: Number(l.paidAmount),
         })),
       },
-      { paper }
+      { paper, target }
     );
+  };
 
   const handleEmail = async (b: BatchRow) => {
     const res = await fetch(`/api/donations/disbursements/${b.id}/email`, {
@@ -339,6 +378,10 @@ export default function DisbursementsPage() {
     { key: "totalAmount", label: "Amount (PKR)" },
     { key: "status", label: "Status" },
   ];
+
+  /** One template for the heading row and every beneficiary line row. */
+  const LINE_GRID =
+    "grid grid-cols-[34px_140px_minmax(170px,1.1fr)_170px_minmax(160px,1fr)_130px_minmax(150px,1fr)_minmax(150px,1fr)_36px]";
 
   const formTotal = useMemo(
     () => form.lines.reduce((sum, line) => sum + Number(line.paidAmount || 0), 0),
@@ -394,6 +437,8 @@ export default function DisbursementsPage() {
             filename="disbursements"
             table="disbursementBatches"
             columns={exportCols}
+            pdfColumns={exportCols}
+            printColumns={exportCols}
             rows={rows as unknown as Record<string, unknown>[]}
             fetchRows={fetchAllRows}
           />
@@ -481,7 +526,7 @@ export default function DisbursementsPage() {
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
                           <button
-                            onClick={() => setViewBatch(b)}
+                            onClick={() => void openViewBatch(b)}
                             title="View batch & beneficiaries"
                             className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100"
                           >
@@ -709,154 +754,164 @@ export default function DisbursementsPage() {
                 </div>
               </div>
 
-              <div>
-                <div className="flex justify-between items-center border-b border-slate-200 pb-1">
-                  <h4 className="text-xs font-bold uppercase text-emerald-800">
-                    Beneficiary lines ({form.lines.length}) · PKR {formatNum(formTotal)}
-                  </h4>
+              {/* Beneficiary lines: one heading row + one single-line row per line. */}
+              <div className="rounded-xl border border-slate-200 overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50/80 px-3 py-2 border-b border-slate-200">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wide text-emerald-800">
+                      Beneficiary lines
+                    </h4>
+                    <span className="inline-flex items-center rounded-full border border-emerald-200 bg-white px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                      {form.lines.length} {form.lines.length === 1 ? "line" : "lines"}
+                    </span>
+                    <span className="text-[11px] font-semibold text-slate-600">
+                      Total PKR {formatNum(formTotal)}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setForm({ ...form, lines: [...form.lines, blankLine()] })}
-                    className="text-xs font-semibold text-emerald-800 hover:underline"
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
                   >
-                    + Add line
+                    <Plus className="w-3.5 h-3.5" /> Add line
                   </button>
                 </div>
 
-                {form.lines.map((line, idx) => {
-                  const update = (patch: Partial<LineForm>) => {
-                    const updated = [...form.lines];
-                    updated[idx] = { ...updated[idx], ...patch };
-                    setForm({ ...form, lines: updated });
-                  };
-                  return (
+                <div className="overflow-x-auto">
+                  <div className="min-w-[1180px]">
                     <div
-                      key={idx}
-                      className="grid grid-cols-12 gap-x-2 gap-y-1 items-end entry-lines-row py-1 border-b border-slate-100"
+                      className={`${LINE_GRID} gap-x-2 px-3 py-1.5 border-b border-slate-200 bg-white text-[10px] font-bold uppercase tracking-wide text-slate-500`}
                     >
-                      <div className="col-span-6 sm:col-span-2">
-                        <label className="block text-[10px] font-semibold text-slate-500">
-                          Membership No
-                        </label>
-                        <input
-                          value={line.membershipNo}
-                          onChange={(e) => update({ membershipNo: e.target.value })}
-                          placeholder="DNR-0101"
-                          className="font-mono"
-                        />
-                      </div>
-                      <div className="col-span-6 sm:col-span-3">
-                        <label className="block text-[10px] font-semibold text-slate-500">
-                          Donor
-                        </label>
-                        <LookupSelect
-                          entity="donors"
-                          value={line.donorId}
-                          onChange={(value) => update({ donorId: value })}
-                          placeholder="Search donor by name / membership no."
-                          emptyLabel="Clear donor"
-                        />
-                      </div>
-                      <div className="col-span-6 sm:col-span-3">
-                        <label className="block text-[10px] font-semibold text-slate-500">
-                          Donation receipt ref
-                        </label>
-                        <LookupSelect
-                          entity="receipts"
-                          value={line.receiptId}
-                          onChange={(value) => update({ receiptId: value })}
-                          onSelect={async (option) => {
-                            if (!option) return;
-                            try {
-                              const res = await fetch(`/api/donations/receipts/${option.id}`);
-                              if (!res.ok) return;
-                              const json = await readJson(res);
-                              const receipt = json.row;
-                              if (!receipt) return;
-                              update({
-                                receiptNo: receipt.receiptNo ?? "",
-                                receiptDate: receipt.receiptDate ?? "",
-                                donorId: receipt.donorId ? String(receipt.donorId) : line.donorId,
-                                donorName: receipt.donorName ?? "",
-                                paidAmount:
-                                  line.paidAmount || String(receipt.totalAmount ?? ""),
-                                doneeId:
-                                  receipt.lines?.[0]?.doneeId
-                                    ? String(receipt.lines[0].doneeId)
-                                    : line.doneeId,
-                                doneeName: receipt.lines?.[0]?.doneeName ?? "",
-                                doneeCategory: receipt.lines?.[0]?.category ?? "",
-                              });
-                            } catch {
-                              /* hydration is a convenience only */
-                            }
-                          }}
-                          placeholder="Receipt no."
-                          emptyLabel="No receipt reference"
-                        />
-                      </div>
-                      <div className="col-span-6 sm:col-span-2">
-                        <label className="block text-[10px] font-semibold text-slate-500">
-                          Donee
-                        </label>
-                        <LookupSelect
-                          entity="donees"
-                          value={line.doneeId}
-                          onChange={(value) => update({ doneeId: value })}
-                          placeholder="General welfare"
-                          emptyLabel="General welfare"
-                        />
-                      </div>
-                      <div className="col-span-5 sm:col-span-1">
-                        <label className="block text-[10px] font-semibold text-slate-500">
-                          Amount *
-                        </label>
-                        <input
-                          type="number"
-                          required
-                          min={1}
-                          step="0.01"
-                          value={line.paidAmount}
-                          onChange={(e) => update({ paidAmount: e.target.value })}
-                          className="font-mono text-right"
-                        />
-                      </div>
-                      <div className="col-span-1 text-right">
-                        {form.lines.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setForm({
-                                ...form,
-                                lines: form.lines.filter((_, i) => i !== idx),
-                              })
-                            }
-                            className="p-1 text-rose-600"
-                            title="Remove line"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                      <div className="col-span-12 sm:col-span-6">
-                        <input
-                          value={line.programName}
-                          onChange={(e) => update({ programName: e.target.value })}
-                          placeholder="Program / purpose (optional)"
-                          className="text-[11px]"
-                        />
-                      </div>
-                      <div className="col-span-12 sm:col-span-6">
-                        <input
-                          value={line.remarks}
-                          onChange={(e) => update({ remarks: e.target.value })}
-                          placeholder="Line remark (optional)"
-                          className="text-[11px]"
-                        />
-                      </div>
+                      <span>#</span>
+                      <span>Membership no</span>
+                      <span>Donor</span>
+                      <span>Receipt ref</span>
+                      <span>Donee / beneficiary</span>
+                      <span className="text-right">Amount (PKR)</span>
+                      <span>Program / purpose</span>
+                      <span>Remark</span>
+                      <span />
                     </div>
-                  );
-                })}
+
+                    {form.lines.map((line, idx) => {
+                      const update = (patch: Partial<LineForm>) => {
+                        const updated = [...form.lines];
+                        updated[idx] = { ...updated[idx], ...patch };
+                        setForm({ ...form, lines: updated });
+                      };
+                      return (
+                        <div
+                          key={idx}
+                          className={`${LINE_GRID} gap-x-2 items-center px-3 py-1 entry-lines-row`}
+                        >
+                          <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
+                            {idx + 1}
+                          </span>
+                          <input
+                            value={line.membershipNo}
+                            onChange={(e) => update({ membershipNo: e.target.value })}
+                            placeholder="DNR-0101"
+                            className="font-mono text-[12px]"
+                          />
+                          <LookupSelect
+                            entity="donors"
+                            value={line.donorId}
+                            onChange={(value) => update({ donorId: value })}
+                            placeholder="Search donor"
+                            emptyLabel="Clear donor"
+                          />
+                          <LookupSelect
+                            entity="receipts"
+                            value={line.receiptId}
+                            onChange={(value) => update({ receiptId: value })}
+                            onSelect={async (option) => {
+                              if (!option) return;
+                              try {
+                                const res = await fetch(`/api/donations/receipts/${option.id}`);
+                                if (!res.ok) return;
+                                const json = await readJson(res);
+                                const receipt = json.row;
+                                if (!receipt) return;
+                                update({
+                                  receiptNo: receipt.receiptNo ?? "",
+                                  receiptDate: receipt.receiptDate ?? "",
+                                  donorId: receipt.donorId
+                                    ? String(receipt.donorId)
+                                    : line.donorId,
+                                  donorName: receipt.donorName ?? "",
+                                  paidAmount:
+                                    line.paidAmount || String(receipt.totalAmount ?? ""),
+                                  doneeId:
+                                    receipt.lines?.[0]?.doneeId
+                                      ? String(receipt.lines[0].doneeId)
+                                      : line.doneeId,
+                                  doneeName: receipt.lines?.[0]?.doneeName ?? "",
+                                  doneeCategory: receipt.lines?.[0]?.category ?? "",
+                                });
+                              } catch {
+                                /* hydration is a convenience only */
+                              }
+                            }}
+                            placeholder="Receipt no."
+                            emptyLabel="No receipt reference"
+                          />
+                          <LookupSelect
+                            entity="donees"
+                            value={line.doneeId}
+                            onChange={(value) => update({ doneeId: value })}
+                            placeholder="General welfare"
+                            emptyLabel="General welfare"
+                          />
+                          <input
+                            type="number"
+                            required
+                            min={1}
+                            step="0.01"
+                            value={line.paidAmount}
+                            onChange={(e) => update({ paidAmount: e.target.value })}
+                            placeholder="0.00"
+                            className="font-mono text-right text-[12px]"
+                          />
+                          <input
+                            value={line.programName}
+                            onChange={(e) => update({ programName: e.target.value })}
+                            placeholder="Optional"
+                            className="text-[12px]"
+                          />
+                          <input
+                            value={line.remarks}
+                            onChange={(e) => update({ remarks: e.target.value })}
+                            placeholder="Optional"
+                            className="text-[12px]"
+                          />
+                          <div className="text-right">
+                            {form.lines.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setForm({
+                                    ...form,
+                                    lines: form.lines.filter((_, i) => i !== idx),
+                                  })
+                                }
+                                className="p-1 rounded text-rose-600 hover:bg-rose-50"
+                                title="Remove line"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {form.lines.length === 0 && (
+                      <div className="px-3 py-5 text-center text-xs text-slate-500">
+                        No beneficiary lines yet — use “Add line” to start.
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -908,7 +963,7 @@ export default function DisbursementsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex items-center rounded-lg border border-slate-200 overflow-hidden">
                   <button
-                    onClick={() => viewBatchPrevious && setViewBatch(viewBatchPrevious)}
+                    onClick={() => viewBatchPrevious && void openViewBatch(viewBatchPrevious)}
                     disabled={!viewBatchPrevious}
                     title="Previous batch"
                     className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -919,7 +974,7 @@ export default function DisbursementsPage() {
                     {viewBatchIndex >= 0 ? `${viewBatchIndex + 1} / ${rows.length}` : "-"}
                   </span>
                   <button
-                    onClick={() => viewBatchNext && setViewBatch(viewBatchNext)}
+                    onClick={() => viewBatchNext && void openViewBatch(viewBatchNext)}
                     disabled={!viewBatchNext}
                     title="Next batch"
                     className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"

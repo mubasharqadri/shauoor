@@ -7,7 +7,7 @@
 - **Framework:** Next.js `^16.5.3` (App Router + `(erp)` server-layout auth guard) · React `^19.3.1` · Tailwind CSS `^4.3.5`
 - **Database:** PostgreSQL + Drizzle ORM `^0.45.4` (`pg` `^8.23.1`)
 - **Scale:** `46` PostgreSQL tables · `105` explicit Drizzle indexes (`151` total PG indexes) · `99` API route handlers · `51` UI pages · `199` source files under `src/`
-- **Last Synced:** `2026-12-28`
+- **Last Synced:** `2026-12-29`
 <!-- SYNC:METRICS:END -->
 
 ---
@@ -101,11 +101,14 @@
 ### 6.1 Donors (`/donations/donors` · `/api/donations/donors`)
 - Full CRUD modal organized in 7 sections: **Identity** (photo upload, CNIC, guardian, gender, DOB, occupation, religion, nationality, blood group), **Membership & Tax** (auto-suggest next membership no + live duplicate check, NTN, STN), **Cascading Location** (`Country → Province → District → City → Area` with inline area creation), **Contact**, **Support & Portal Credentials** (`portalEmail`, password reset, `portalActive`), **Destitute Reference**, and **Remarks**.
 - Nationality and remarks are real record fields: visible in the list columns, included in Excel/CSV/PDF exports, and carried onto the printed registration form — which prints geography **names** (country, province, district, city, area), never ids.
-- Search, type/support filters, Excel/PDF/CSV export, A4 list print (Portrait/Landscape toggle), A4 registration form print with 4 signature lines, CSV template & import, and per-row audit history.
+- Search, type/support filters, Excel/PDF/CSV export and A4 list print (Portrait/Landscape toggle). **Excel/CSV carry every table column; PDF and the A4 print show only the important columns** so documents stay short and readable.
+- **Registration form print** (A4/A5): branded head with photo + registration number, one hairline card per form section, geography **names** and a four-way signature strip. The preview window has **Previous / Next / Edit / Print** buttons, so the operator can walk neighbouring donors (or jump straight into the edit form) without going back to the list.
+- CSV template & import, and per-row audit history.
 
 ### 6.2 Donees (`/donations/donees` · `/api/donations/donees`)
 - Full CRUD organized in 7 sections: **Identity** (donee type, category, problem type, case status, photo, 30+ nationalities, qualifications, occupations), **Contact & Cascading Location** (phone plus **mobile no**), **Registration** (membership no, **membership date**, duplicate check), **Family Survey** (home status, work ability, men/women/boy/girl counts, family & personal income), **Case & Verification** (searchable **Case Coordinator** dropdown fed by the Case Coordinators register), **Bank Details**, and **Remarks**.
 - Donee lists, exports and the printed registration form resolve geography ids to names and show the coordinator by name.
+- Same document behaviour as donors: Excel exports every column, PDF/print stay curated, and the registration-form preview offers Previous / Next / Edit / Print.
 
 ### 6.3 Case Coordinators (`/donations/case-coordinators` · `/api/donations/case-coordinators`)
 - Standalone register of the field officers who own beneficiary cases: code, name, designation, CNIC, city (searchable lookup), mobile/phone/email, address, active flag and remarks.
@@ -116,12 +119,15 @@
 - **Month-Wise Auto-Distribution**: `splitByMonth()` automatically splits `fromDate → toDate` ranges into equal monthly entries in `donation_distributions`.
 - **Automatic Double-Entry Voucher Posting**: Automatically posts `CRV` (Cash Receipt) or `BRV` (Bank Receipt) — `Dr Cash/Bank`, `Cr Donation Income / Zakat Income` with donor partner subledger link.
 - Actions: View details + monthly schedule, A4 Receipt Print, 80mm Thermal Print, Email PDF to donor (logged to `email_outbox`), Cancel (cancels linked voucher too), and Delete.
+- **Single-receipt print** hydrates the receipt lines/distribution first (the grid endpoint stays light), then renders a professional A4/A5 receipt: donor & payment summary, amount in words, beneficiary lines, month-wise distribution, remarks and three signatures.
+- List exports follow the same rule as donors: Excel = every column, PDF/print = important columns only. All documents use the ink-light house style (pale header wash, hairline grid, soft greys).
 
 ### 6.5 Disbursements (`/donations/disbursements` · `/api/donations/disbursements`)
 - Batch → lines workflow (`draft → approved → paid / cancelled`) linking back to source donor receipts, donees, and cost centers.
 - Workflow timestamps & staff tracking (`generatedBy`, `approvedBy`, `proceededBy`).
 - Marking a batch **Paid** automatically posts a `CPV` or `BPV` payment voucher (`Dr Welfare Relief Expense`, `Cr Cash/Bank`).
-- A4 Landscape batch print with 3 signature lines.
+- **Beneficiary lines editor**: one heading row, one single-line row per beneficiary (membership no · donor · receipt ref · donee · amount · program · remark · remove) inside a horizontally scrollable sheet, with a live count badge and running total.
+- A4/A5 Landscape batch sheet with grid lines: batch summary, one row per paid beneficiary, total in words and four signature lines. Single-batch print hydrates its lines first, so it never prints an empty sheet.
 
 ---
 
