@@ -6,11 +6,25 @@ import { logAudit, diffRows } from "@/lib/audit";
 import { createVoucher, findAccountByCode } from "@/lib/posting";
 import {
   attachLineReferences,
+  pickMonth,
+  receiptSchedules,
   resolveDisbursementLines,
+  syncDisbursedAmounts,
   type ResolvedDisbursementLine,
 } from "@/lib/disbursements";
 import { eq } from "drizzle-orm";
 import { toUserMessage } from "@/lib/api-errors";
+
+/** Receipts touched by a batch (needed to refresh what is still open). */
+async function batchReceiptIds(batchId: number): Promise<number[]> {
+  const rows = await db
+    .select({ receiptId: disbursementLines.receiptId })
+    .from(disbursementLines)
+    .where(eq(disbursementLines.batchId, batchId));
+  return rows
+    .map((row) => Number(row.receiptId ?? 0))
+    .filter((id) => Number.isFinite(id) && id > 0);
+}
 
 /** One batch with its lines — used by the view/edit dialogs. */
 export async function GET(
@@ -37,7 +51,13 @@ export async function GET(
       .where(eq(disbursementLines.batchId, numId))
       .orderBy(disbursementLines.id);
 
-    return NextResponse.json({ row: { ...batch, lines } });
+    const scheduleMap = await receiptSchedules(
+      lines.map((line) => Number(line.receiptId ?? 0))
+    );
+    const months: Record<string, unknown> = {};
+    for (const [receiptId, list] of scheduleMap.entries()) months[String(receiptId)] = list;
+
+    return NextResponse.json({ row: { ...batch, lines }, months });
   } catch (err) {
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to load the disbursement batch.") },
@@ -148,6 +168,12 @@ export async function PATCH(
       .where(eq(disbursementBatches.id, numId))
       .returning();
 
+    // Paid money is now part of each month's release: keep the donor-facing
+    // schedule (and the receipts' “how much is still open”) in step.
+    await syncDisbursedAmounts(
+      lines.map((line) => Number(line.receiptId ?? 0)).filter((receiptId) => receiptId > 0)
+    );
+
     await logAudit({
       userId: auth.user.userId,
       userName: auth.user.fullName,
@@ -180,6 +206,8 @@ export async function PATCH(
         .set({ status: "cancelled" })
         .where(eq(vouchers.id, existing.voucherId));
     }
+
+    await syncDisbursedAmounts(await batchReceiptIds(numId));
 
     await logAudit({
       userId: auth.user.userId,
@@ -243,6 +271,7 @@ export async function PATCH(
               remarks: String(line.remarks ?? ""),
               instrumentNo: String(line.instrumentNo ?? ""),
               instrumentDate: String(line.instrumentDate ?? ""),
+              monthKey: String(line.monthKey ?? ""),
             }))
           );
         }
@@ -276,12 +305,29 @@ export async function PATCH(
         .returning();
 
       if (lines) {
+        // Every line must settle a real month of its receipt's schedule. When a
+        // month was not supplied the earliest month with money left is used, so
+        // an old workflow (membership list only) keeps working unchanged.
+        const scheduleMap = await receiptSchedules(
+          lines.map((line) => Number(line.receiptId ?? 0))
+        );
+        for (const line of lines) {
+          if (!line.receiptId) {
+            line.monthKey = "";
+            continue;
+          }
+          const month = pickMonth(scheduleMap.get(Number(line.receiptId)), line.monthKey);
+          line.monthKey = month?.monthKey ?? "";
+          if (month && !line.paidAmount) line.paidAmount = month.remaining;
+        }
+
         await db.delete(disbursementLines).where(eq(disbursementLines.batchId, numId));
         if (lines.length > 0) {
           await db.insert(disbursementLines).values(
             lines.map((line, index) => ({
               batchId: numId,
               receiptId: line.receiptId ? Number(line.receiptId) : null,
+              monthKey: line.monthKey || "",
               receiptNo: line.receiptNo || "",
               receiptSerial: index + 1,
               receiptDate: line.receiptDate || "",
@@ -300,6 +346,10 @@ export async function PATCH(
           );
         }
       }
+
+      await syncDisbursedAmounts(
+        lines ? lines.map((line) => Number(line.receiptId ?? 0)) : []
+      );
 
       await logAudit({
         userId: auth.user.userId,
@@ -352,10 +402,12 @@ export async function DELETE(
   if (!existing) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
+  const affectedReceipts = await batchReceiptIds(numId);
   await db.delete(disbursementBatches).where(eq(disbursementBatches.id, numId));
   if (existing.voucherId) {
     await db.update(vouchers).set({ status: "cancelled" }).where(eq(vouchers.id, existing.voucherId));
   }
+  await syncDisbursedAmounts(affectedReceipts);
   await logAudit({
     userId: auth.user.userId,
     userName: auth.user.fullName,

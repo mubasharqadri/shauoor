@@ -435,6 +435,20 @@ export const donationReceipts = pgTable(
     voucherId: integer("voucher_id").references(() => vouchers.id, { onDelete: "set null" }),
     voucherNo: text("voucher_no").default(""),
     totalAmount: numeric("total_amount", { precision: 14, scale: 2 }).default("0").notNull(),
+    /** Program (beneficiary support) or NGO Operations (core running cost). */
+    purpose: text("purpose").default("Program").notNull(),
+    /** Share of the donation kept for the NGO's own running costs (0–100). */
+    adminSharePercent: numeric("admin_share_percent", { precision: 5, scale: 2 })
+      .default("0")
+      .notNull(),
+    /** `totalAmount × adminSharePercent ÷ 100`, rounded to 2 decimals. */
+    adminShareAmount: numeric("admin_share_amount", { precision: 14, scale: 2 })
+      .default("0")
+      .notNull(),
+    /** `totalAmount − adminShareAmount` — the money that reaches beneficiaries. */
+    programAmount: numeric("program_amount", { precision: 14, scale: 2 })
+      .default("0")
+      .notNull(),
     remarks: text("remarks").default(""),
     status: text("status").default("active").notNull(), // active | cancelled
     createdBy: text("created_by").default("System"),
@@ -553,6 +567,8 @@ export const disbursementLines = pgTable(
     programName: text("program_name").default(""),
     instrumentNo: text("instrument_no").default(""),
     instrumentDate: text("instrument_date").default(""),
+    /** Month this payment settles (`YYYY-MM`, from the receipt's schedule). */
+    monthKey: text("month_key").default(""),
     paidAmount: numeric("paid_amount", { precision: 14, scale: 2 }).default("0").notNull(),
     remarks: text("remarks").default(""),
   },
@@ -560,6 +576,7 @@ export const disbursementLines = pgTable(
     index("idx_dlines_batch").on(t.batchId),
     index("idx_dlines_donee").on(t.doneeId),
     index("idx_dlines_donor").on(t.donorId),
+    index("idx_dlines_month").on(t.monthKey),
   ]
 );
 

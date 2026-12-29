@@ -6,7 +6,7 @@ This guide explains how to install, configure the PostgreSQL database (with all 
 - **Node.js Target:** `24.14.1` (`.nvmrc` / `.node-version`) · **TypeScript Target:** `ES2024`
 - **Framework:** Next.js `^16.5.3` (App Router + `(erp)` server-layout auth guard) · React `^19.3.1` · Tailwind CSS `^4.3.5`
 - **Database:** PostgreSQL + Drizzle ORM `^0.45.4` (`pg` `^8.23.1`)
-- **Scale:** `46` PostgreSQL tables · `105` explicit Drizzle indexes (`151` total PG indexes) · `99` API route handlers · `51` UI pages · `199` source files under `src/`
+- **Scale:** `46` PostgreSQL tables · `106` explicit Drizzle indexes (`152` total PG indexes) · `99` API route handlers · `51` UI pages · `199` source files under `src/`
 - **Last Synced:** `2026-12-29`
 <!-- SYNC:METRICS:END -->
 

@@ -31,6 +31,7 @@ import {
   X,
   Check,
   Receipt as ReceiptIcon,
+  CalendarRange,
   AlertTriangle,
   Loader2,
   ChevronLeft,
@@ -68,15 +69,27 @@ interface ReceiptRow {
   voucherId: number | null;
   voucherNo: string;
   totalAmount: string;
+  purpose: string;
+  adminSharePercent: string;
+  adminShareAmount: string;
+  programAmount: string;
   remarks: string;
   status: string;
   lines: ReceiptLineRow[];
   distributions: Array<{
     id: number;
+    receiptLineId?: number;
+    monthKey: string;
     monthLabel: string;
     doneeName: string;
     amount: string;
+    disbursedAmount?: string;
   }>;
+}
+
+interface ReceiptMonthForm {
+  monthKey: string;
+  amount: string;
 }
 
 interface ReceiptLineForm {
@@ -86,6 +99,11 @@ interface ReceiptLineForm {
   fromDate: string;
   toDate: string;
   remarks: string;
+  /**
+   * Operator-edited month amounts. `null` means “split equally across the
+   * period” — the behaviour every receipt had before the schedule was editable.
+   */
+  months: ReceiptMonthForm[] | null;
 }
 
 interface ReceiptForm {
@@ -98,8 +116,68 @@ interface ReceiptForm {
   instrumentNo: string;
   instrumentDate: string;
   voucherType: string;
+  /** `Program` (beneficiary support) or `NGO Operations` (core running costs). */
+  purpose: "Program" | "NGO Operations";
+  /** Share of the donation kept for the NGO's own running costs. */
+  adminSharePercent: string;
+  /** Header amount for a core-funding receipt (it has no beneficiary lines). */
+  amount: string;
   remarks: string;
   lines: ReceiptLineForm[];
+}
+
+const MONTH_NAMES = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/** `2026-03` → `Mar 2026`. */
+function monthLabel(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) return monthKey;
+  return `${MONTH_NAMES[Number(match[2]) - 1] ?? match[2]} ${match[1]}`;
+}
+
+const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/**
+ * Equal split of an amount over the months of a period — the same rule the
+ * server applies (floor to the cent per month, the remainder on the last month),
+ * so what the operator sees is exactly what will be stored.
+ */
+function periodMonths(fromDate: string, toDate: string): string[] {
+  const from = new Date(fromDate);
+  const to = new Date(toDate);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || to < from) return [];
+
+  const months: string[] = [];
+  const cursor = new Date(from.getFullYear(), from.getMonth(), 1);
+  const last = new Date(to.getFullYear(), to.getMonth(), 1);
+  while (cursor <= last && months.length < 60) {
+    months.push(`${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, "0")}`);
+    cursor.setMonth(cursor.getMonth() + 1);
+  }
+  return months;
+}
+
+function equalMonths(amount: number, fromDate: string, toDate: string): ReceiptMonthForm[] {
+  const total = round2(Math.max(0, Number(amount) || 0));
+  const months = periodMonths(fromDate, toDate);
+  if (total <= 0 || months.length === 0) return [];
+
+  const per = Math.floor((total * 100) / months.length) / 100;
+  return months.map((monthKey, index) => ({
+    monthKey,
+    amount: (
+      index === months.length - 1 ? round2(total - per * (months.length - 1)) : per
+    ).toFixed(2),
+  }));
+}
+
+/** Month rows the form currently shows for a line (auto split unless edited). */
+function lineMonths(line: ReceiptLineForm, netAmount: number): ReceiptMonthForm[] {
+  if (line.months && line.months.length > 0) return line.months;
+  return equalMonths(netAmount, line.fromDate, line.toDate);
 }
 
 /** 1st day of the running month — the default support period. */
@@ -142,6 +220,9 @@ export default function DonationReceiptsPage() {
     instrumentNo: "",
     instrumentDate: today,
     voucherType: "BRV",
+    purpose: "Program",
+    adminSharePercent: "0",
+    amount: "",
     remarks: "",
     lines: [
       {
@@ -151,6 +232,7 @@ export default function DonationReceiptsPage() {
         fromDate: monthStart(),
         toDate: monthEnd(),
         remarks: "",
+        months: null,
       },
     ],
   });
@@ -282,6 +364,10 @@ export default function DonationReceiptsPage() {
         instrumentNo: receipt.instrumentNo || "",
         instrumentDate: receipt.instrumentDate || today,
         voucherType: receipt.voucherType || "BRV",
+        purpose:
+          receipt.purpose === "NGO Operations" ? "NGO Operations" : "Program",
+        adminSharePercent: String(Number(receipt.adminSharePercent ?? 0)),
+        amount: String(receipt.totalAmount ?? ""),
         remarks: receipt.remarks || "",
         lines:
           receipt.lines.length > 0
@@ -292,8 +378,22 @@ export default function DonationReceiptsPage() {
                 fromDate: line.fromDate,
                 toDate: line.toDate,
                 remarks: line.remarks || "",
+                // The stored schedule becomes editable (and visible) as-is, so an
+                // uneven split is not silently equalised on the next save.
+                months: (() => {
+                  const rows = (receipt.distributions || [])
+                    .filter((dist) => dist.receiptLineId === line.id)
+                    .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+                    .map((dist) => ({
+                      monthKey: dist.monthKey,
+                      amount: String(Number(dist.amount ?? 0).toFixed(2)),
+                    }));
+                  return rows.length > 0 ? rows : null;
+                })(),
               }))
-            : blankForm().lines,
+            : receipt.purpose === "NGO Operations"
+              ? []
+              : blankForm().lines,
       });
     } catch (err) {
       toast((err as Error).message, "error");
@@ -350,6 +450,10 @@ export default function DonationReceiptsPage() {
     instrumentNo: r.instrumentNo,
     totalAmount: Number(r.totalAmount),
     remarks: r.remarks,
+    purpose: r.purpose,
+    adminSharePercent: Number(r.adminSharePercent || 0),
+    adminShareAmount: Number(r.adminShareAmount || 0),
+    programAmount: Number(r.programAmount || Number(r.totalAmount || 0)),
     lines: (r.lines || []).map((l) => ({
       doneeName: l.doneeName,
       category: l.category,
@@ -359,9 +463,10 @@ export default function DonationReceiptsPage() {
       remarks: l.remarks,
     })),
     distributions: (r.distributions || []).map((d) => ({
-      monthLabel: d.monthLabel,
+      monthLabel: d.monthLabel || d.monthKey,
       doneeName: d.doneeName,
       amount: Number(d.amount),
+      disbursedAmount: Number(d.disbursedAmount || 0),
     })),
   });
 
@@ -405,20 +510,89 @@ export default function DonationReceiptsPage() {
   const viewNext =
     viewIndex >= 0 && viewIndex < rows.length - 1 ? rows[viewIndex + 1] : null;
 
+  // Excel keeps every column; PDF / print only the ones a reader needs.
   const exportCols = [
     { key: "receiptNo", label: "Receipt No" },
     { key: "receiptDate", label: "Date" },
+    { key: "donationDate", label: "Donation Date" },
     { key: "donorName", label: "Donor" },
+    { key: "donorPhone", label: "Phone" },
     { key: "fundName", label: "Fund" },
+    { key: "purpose", label: "Purpose" },
+    { key: "adminSharePercent", label: "NGO Share %" },
+    { key: "adminShareAmount", label: "NGO Share (PKR)" },
+    { key: "programAmount", label: "To Beneficiaries (PKR)" },
     { key: "voucherNo", label: "Voucher" },
+    { key: "instrumentNo", label: "Instrument" },
     { key: "totalAmount", label: "Amount (PKR)" },
     { key: "status", label: "Status" },
   ];
 
-  const totalAmount = useMemo(
-    () => form.lines.reduce((sum, line) => sum + Number(line.amount || 0), 0),
-    [form.lines]
+  const printCols = [
+    { key: "receiptNo", label: "Receipt No" },
+    { key: "receiptDate", label: "Date" },
+    { key: "donorName", label: "Donor" },
+    { key: "purpose", label: "Purpose" },
+    { key: "fundName", label: "Fund" },
+    { key: "totalAmount", label: "Amount (PKR)" },
+    { key: "status", label: "Status" },
+  ];
+
+  /** Gross money received: sum of the lines, or the header amount for core funding. */
+  const totalAmount = useMemo(() => {
+    if (form.purpose === "NGO Operations") return Number(form.amount || 0);
+    return round2(form.lines.reduce((sum, line) => sum + Number(line.amount || 0), 0));
+  }, [form.lines, form.purpose, form.amount]);
+
+  const adminPercent = Math.min(
+    100,
+    Math.max(0, Number(form.adminSharePercent || 0) || 0)
   );
+  const adminShareAmount =
+    form.purpose === "NGO Operations" ? totalAmount : round2((totalAmount * adminPercent) / 100);
+  const programAmount =
+    form.purpose === "NGO Operations" ? 0 : round2(totalAmount - adminShareAmount);
+
+  /** Money of a line that is actually released to beneficiaries. */
+  const netLineAmount = (amount: number) =>
+    form.purpose === "NGO Operations"
+      ? 0
+      : round2((amount * (100 - adminPercent)) / 100);
+
+  /**
+   * Month schedule mismatches block the save: every line's month amounts must add
+   * up to the money that line releases, otherwise the schedule would silently
+   * disagree with the receipt.
+   */
+  const scheduleIssues = useMemo(() => {
+    if (form.purpose === "NGO Operations") return [] as string[];
+    const issues: string[] = [];
+    form.lines.forEach((line, index) => {
+      if (!line.months || line.months.length === 0) return;
+      const net = round2((Number(line.amount || 0) * (100 - adminPercent)) / 100);
+      const scheduled = round2(
+        line.months.reduce((sum, month) => sum + Number(month.amount || 0), 0)
+      );
+      if (Math.abs(scheduled - net) > 0.009) {
+        issues.push(
+          `Line ${index + 1}: the month amounts add up to PKR ${formatNum(
+            scheduled
+          )} but the line releases PKR ${formatNum(net)}.`
+        );
+      }
+    });
+    return issues;
+  }, [form.lines, form.purpose, adminPercent]);
+
+  const formError =
+    scheduleIssues[0] ||
+    (form.purpose === "Program" && form.lines.length === 0
+      ? "Add at least one beneficiary line, or switch the purpose to NGO operations."
+      : form.purpose === "Program" && adminPercent >= 100
+        ? "The NGO share cannot be 100% on a programme donation — use the NGO operations purpose."
+        : "");
+
+  const [openSchedule, setOpenSchedule] = useState<Record<number, boolean>>({});
 
   const savedIndex = savedReceipt
     ? rows.findIndex((row) => row.id === Number(savedReceipt.id))
@@ -468,8 +642,8 @@ export default function DonationReceiptsPage() {
             filename="donation-receipts"
             table="donationReceipts"
             columns={exportCols}
-            pdfColumns={exportCols}
-            printColumns={exportCols}
+            pdfColumns={printCols}
+            printColumns={printCols}
             rows={rows as unknown as Record<string, unknown>[]}
             fetchRows={fetchAllRows}
           />
@@ -496,6 +670,7 @@ export default function DonationReceiptsPage() {
                     <th className="px-4 py-3">Date</th>
                     <th className="px-4 py-3">Donor</th>
                     <th className="px-4 py-3">Fund / Cost Center</th>
+                    <th className="px-4 py-3">Purpose</th>
                     <th className="px-4 py-3">Auto Voucher</th>
                     <th className="px-4 py-3 text-right">Amount (PKR)</th>
                     <th className="px-4 py-3">Status</th>
@@ -514,6 +689,22 @@ export default function DonationReceiptsPage() {
                         ) : null}
                       </td>
                       <td className="px-4 py-3">{r.fundName || "General"}</td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                            r.purpose === "NGO Operations"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-emerald-50 text-emerald-800"
+                          }`}
+                          title={
+                            r.purpose === "NGO Operations"
+                              ? "Core funding for running the NGO"
+                              : `Beneficiary support${Number(r.adminSharePercent || 0) > 0 ? ` · NGO share ${Number(r.adminSharePercent)}%` : ""}`
+                          }
+                        >
+                          {r.purpose === "NGO Operations" ? "NGO operations" : "Program"}
+                        </span>
+                      </td>
                       <td className="px-4 py-3">
                         {r.voucherId ? (
                           <button
@@ -643,6 +834,10 @@ export default function DonationReceiptsPage() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (formError) {
+                toast(formError, "error");
+                return;
+              }
               createMutation.mutate();
             }}
             className="entry-form bg-white rounded-2xl shadow-xl border border-slate-200 max-w-[96vw] xl:max-w-7xl w-full h-[94vh] flex flex-col"
@@ -790,7 +985,123 @@ export default function DonationReceiptsPage() {
                   />
                   Restrict use in fund
                 </label>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600">Purpose</label>
+                  <select
+                    value={form.purpose}
+                    onChange={(e) => {
+                      const nextPurpose = e.target.value as ReceiptForm["purpose"];
+                      const lineTotal = round2(
+                        form.lines.reduce((sum, line) => sum + Number(line.amount || 0), 0)
+                      );
+                      setForm({
+                        ...form,
+                        purpose: nextPurpose,
+                        // Core funding has no share field and keeps its own amount;
+                        // a programme receipt cannot carry a 100% share.
+                        adminSharePercent:
+                          nextPurpose === "Program" && Number(form.adminSharePercent || 0) >= 100
+                            ? "0"
+                            : form.adminSharePercent,
+                        amount:
+                          nextPurpose === "NGO Operations" && !form.amount
+                            ? lineTotal
+                              ? String(lineTotal)
+                              : ""
+                            : form.amount,
+                      });
+                    }}
+                  >
+                    <option value="Program">Program — beneficiary support</option>
+                    <option value="NGO Operations">NGO operations — running costs</option>
+                  </select>
+                </div>
+                {form.purpose === "NGO Operations" ? (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600">
+                      Donation amount (PKR) *
+                    </label>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      step="0.01"
+                      value={form.amount}
+                      onChange={(e) => setForm({ ...form, amount: e.target.value })}
+                      className="font-mono text-right"
+                      placeholder="0.00"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600">
+                      NGO share (% of donation)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={99.99}
+                      step="0.01"
+                      value={form.adminSharePercent}
+                      onChange={(e) =>
+                        setForm({ ...form, adminSharePercent: e.target.value })
+                      }
+                      className="font-mono text-right"
+                      placeholder="0"
+                    />
+                  </div>
+                )}
               </div>
+
+              {/* Money split: what the donor gave, what the NGO keeps, what reaches beneficiaries */}
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2 grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                <div>
+                  <div className="text-slate-500 font-semibold uppercase tracking-wide text-[10px]">
+                    Donation
+                  </div>
+                  <div className="font-mono font-bold text-emerald-900">
+                    PKR {formatNum(totalAmount)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500 font-semibold uppercase tracking-wide text-[10px]">
+                    NGO operations
+                    {form.purpose === "Program" ? ` (${adminPercent}%)` : ""}
+                  </div>
+                  <div className="font-mono font-bold text-amber-800">
+                    PKR {formatNum(adminShareAmount)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500 font-semibold uppercase tracking-wide text-[10px]">
+                    To beneficiaries
+                  </div>
+                  <div className="font-mono font-bold text-emerald-900">
+                    PKR {formatNum(programAmount)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-slate-500 font-semibold uppercase tracking-wide text-[10px]">
+                    Months covered
+                  </div>
+                  <div className="font-semibold text-slate-800">
+                    {form.purpose === "NGO Operations"
+                      ? "—"
+                      : form.lines.reduce(
+                          (count, line) => count + periodMonths(line.fromDate, line.toDate).length,
+                          0
+                        ) || 0}
+                  </div>
+                </div>
+              </div>
+
+              {form.purpose === "NGO Operations" && (
+                <p className="text-[11px] text-slate-600">
+                  Core funding: this money pays the society&apos;s own running costs (salaries,
+                  rent, utilities) and is <b>not</b> released to a beneficiary, so it needs no
+                  month-wise schedule.
+                </p>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2">
                 <div>
@@ -802,15 +1113,18 @@ export default function DonationReceiptsPage() {
                   />
                 </div>
                 <div className="flex items-end justify-end text-xs font-semibold text-emerald-900">
-                  {form.lines.length} line(s) · Total PKR {formatNum(totalAmount)}
+                  {form.purpose === "NGO Operations"
+                    ? `Core funding · PKR ${formatNum(totalAmount)}`
+                    : `${form.lines.length} line(s) · Total PKR ${formatNum(totalAmount)}`}
                 </div>
               </div>
 
-              {/* Detail lines */}
+              {/* Detail lines (beneficiary support only) */}
+              {form.purpose === "Program" ? (
               <div>
                 <div className="flex justify-between items-center border-b border-slate-200 pb-1">
                   <h4 className="text-xs font-bold uppercase text-emerald-800">
-                    Beneficiary lines (month-wise auto distribution)
+                    Beneficiary lines · month-wise release schedule (editable)
                   </h4>
                   <button
                     type="button"
@@ -826,6 +1140,7 @@ export default function DonationReceiptsPage() {
                             fromDate: monthStart(),
                             toDate: monthEnd(),
                             remarks: "",
+                            months: null,
                           },
                         ],
                       })
@@ -876,7 +1191,11 @@ export default function DonationReceiptsPage() {
                         value={line.amount}
                         onChange={(e) => {
                           const updated = [...form.lines];
-                          updated[idx] = { ...updated[idx], amount: e.target.value };
+                          updated[idx] = {
+                            ...updated[idx],
+                            amount: e.target.value,
+                            months: null,
+                          };
                           setForm({ ...form, lines: updated });
                         }}
                         className="font-mono text-right"
@@ -889,7 +1208,11 @@ export default function DonationReceiptsPage() {
                         value={line.fromDate}
                         onChange={(e) => {
                           const updated = [...form.lines];
-                          updated[idx] = { ...updated[idx], fromDate: e.target.value };
+                          updated[idx] = {
+                            ...updated[idx],
+                            fromDate: e.target.value,
+                            months: null,
+                          };
                           setForm({ ...form, lines: updated });
                         }}
                       />
@@ -901,7 +1224,11 @@ export default function DonationReceiptsPage() {
                         value={line.toDate}
                         onChange={(e) => {
                           const updated = [...form.lines];
-                          updated[idx] = { ...updated[idx], toDate: e.target.value };
+                          updated[idx] = {
+                            ...updated[idx],
+                            toDate: e.target.value,
+                            months: null,
+                          };
                           setForm({ ...form, lines: updated });
                         }}
                       />
@@ -935,14 +1262,129 @@ export default function DonationReceiptsPage() {
                         className="text-[11px]"
                       />
                     </div>
+
+                    {/* Month-wise release schedule: auto equal split, editable per month */}
+                    {form.purpose === "Program" ? (
+                      <div className="col-span-12 rounded-lg border border-slate-200 bg-slate-50/70 px-2 py-1.5">
+                        {(() => {
+                          const net = netLineAmount(Number(line.amount || 0));
+                          const months = lineMonths(line, net);
+                          const scheduled = round2(
+                            months.reduce((sum, month) => sum + Number(month.amount || 0), 0)
+                          );
+                          const diff = round2(net - scheduled);
+                          const open = openSchedule[idx] ?? false;
+                          const isEdited = (line.months?.length ?? 0) > 0;
+
+                          if (months.length === 0) {
+                            return (
+                              <p className="text-[10px] text-slate-500">
+                                Enter an amount and a support period to see the month-wise release.
+                              </p>
+                            );
+                          }
+
+                          return (
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setOpenSchedule({ ...openSchedule, [idx]: !open })
+                                  }
+                                  className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wide text-emerald-800 hover:underline"
+                                >
+                                  <CalendarRange className="w-3 h-3" />
+                                  {months.length} month{months.length === 1 ? "" : "s"} ·
+                                  {months[0] ? ` ${monthLabel(months[0].monthKey)}` : ""} →
+                                  {months[months.length - 1]
+                                    ? ` ${monthLabel(months[months.length - 1].monthKey)}`
+                                    : ""}
+                                  {open ? " ▴" : " ▾"}
+                                </button>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase ${
+                                    isEdited
+                                      ? "bg-amber-100 text-amber-800"
+                                      : "bg-emerald-100 text-emerald-800"
+                                  }`}
+                                >
+                                  {isEdited ? "manually split" : "auto equal split"}
+                                </span>
+                                <span className="text-[10px] text-slate-600">
+                                  releases PKR {formatNum(net)} over {months.length} month
+                                  {months.length === 1 ? "" : "s"}
+                                </span>
+                                {isEdited ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const updated = [...form.lines];
+                                      updated[idx] = { ...updated[idx], months: null };
+                                      setForm({ ...form, lines: updated });
+                                    }}
+                                    className="text-[10px] font-semibold text-emerald-800 hover:underline"
+                                  >
+                                    Reset to equal split
+                                  </button>
+                                ) : null}
+                                {Math.abs(diff) > 0.009 ? (
+                                  <span className="text-[10px] font-bold text-rose-700">
+                                    Month total PKR {formatNum(scheduled)} — off by PKR{" "}
+                                    {formatNum(Math.abs(diff))}
+                                  </span>
+                                ) : null}
+                              </div>
+
+                              {open ? (
+                                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5">
+                                  {months.map((month, monthIndex) => (
+                                    <label key={month.monthKey} className="block">
+                                      <span className="block text-[9px] font-semibold text-slate-500">
+                                        {monthLabel(month.monthKey)}
+                                      </span>
+                                      <input
+                                        type="number"
+                                        min={0}
+                                        step="0.01"
+                                        value={month.amount}
+                                        onChange={(event) => {
+                                          const next = months.map((item) => ({ ...item }));
+                                          next[monthIndex] = {
+                                            monthKey: month.monthKey,
+                                            amount: event.target.value,
+                                          };
+                                          const updated = [...form.lines];
+                                          updated[idx] = { ...updated[idx], months: next };
+                                          setForm({ ...form, lines: updated });
+                                        }}
+                                        className="h-7 text-[11px] font-mono text-right"
+                                      />
+                                    </label>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    ) : null}
                   </div>
                 ))}
               </div>
+              ) : null}
             </div>
 
             <div className="px-4 py-3 border-t border-slate-200 flex flex-wrap justify-between items-center gap-2 bg-slate-50 rounded-b-2xl">
               <div className="text-xs font-semibold text-slate-600">
-                Net total: PKR {formatNum(totalAmount)}
+                {formError ? (
+                  <span className="text-rose-700">{formError}</span>
+                ) : (
+                  <>
+                    Donation PKR {formatNum(totalAmount)} · to beneficiaries PKR{" "}
+                    {formatNum(programAmount)} · NGO operations PKR {formatNum(adminShareAmount)}
+                  </>
+                )}
               </div>
               <div className="flex gap-2">
                 <button
@@ -1085,6 +1527,32 @@ export default function DonationReceiptsPage() {
                     PKR {formatNum(viewReceipt.totalAmount)}
                   </div>
                 </div>
+                <div>
+                  <div className="text-[10px] uppercase text-slate-500">Purpose</div>
+                  <div className="font-semibold">
+                    {viewReceipt.purpose === "NGO Operations"
+                      ? "NGO operations"
+                      : "Beneficiary support"}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase text-slate-500">
+                    NGO share
+                    {viewReceipt.purpose !== "NGO Operations" &&
+                    Number(viewReceipt.adminSharePercent || 0) > 0
+                      ? ` (${Number(viewReceipt.adminSharePercent)}%)`
+                      : ""}
+                  </div>
+                  <div className="font-mono font-semibold text-amber-800">
+                    PKR {formatNum(viewReceipt.adminShareAmount || 0)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] uppercase text-slate-500">To beneficiaries</div>
+                  <div className="font-mono font-semibold text-emerald-900">
+                    PKR {formatNum(viewReceipt.programAmount || 0)}
+                  </div>
+                </div>
               </div>
 
               <div>
@@ -1116,27 +1584,49 @@ export default function DonationReceiptsPage() {
               </div>
 
               <div>
-                <h4 className="font-bold text-emerald-900 mb-2">Month-wise auto-distribution</h4>
+                <h4 className="font-bold text-emerald-900 mb-2">
+                  Month-wise release schedule
+                </h4>
                 <table className="w-full border border-slate-200 rounded-lg overflow-hidden">
                   <thead className="bg-slate-50">
                     <tr>
                       <th className="px-3 py-2 text-left">Month</th>
                       <th className="px-3 py-2 text-left">Beneficiary</th>
                       <th className="px-3 py-2 text-right">Allocated (PKR)</th>
+                      <th className="px-3 py-2 text-right">Released (PKR)</th>
+                      <th className="px-3 py-2 text-right">Open</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {viewReceipt.distributions.map((d) => (
-                      <tr key={d.id}>
-                        <td className="px-3 py-2 font-semibold">{d.monthLabel}</td>
-                        <td className="px-3 py-2">{d.doneeName || "General"}</td>
-                        <td className="px-3 py-2 text-right font-mono">{formatNum(d.amount)}</td>
-                      </tr>
-                    ))}
+                    {viewReceipt.distributions.map((d) => {
+                      const released = Number(d.disbursedAmount || 0);
+                      const open = Number(d.amount || 0) - released;
+                      return (
+                        <tr key={d.id}>
+                          <td className="px-3 py-2 font-semibold">
+                            {d.monthLabel || monthLabel(d.monthKey)}
+                          </td>
+                          <td className="px-3 py-2">{d.doneeName || "General"}</td>
+                          <td className="px-3 py-2 text-right font-mono">{formatNum(d.amount)}</td>
+                          <td className="px-3 py-2 text-right font-mono text-emerald-800">
+                            {formatNum(released)}
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right font-mono font-semibold ${
+                              open > 0 ? "text-amber-800" : "text-slate-500"
+                            }`}
+                          >
+                            {formatNum(open)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {viewReceipt.distributions.length === 0 && (
                       <tr>
-                        <td colSpan={3} className="px-3 py-3 text-center text-slate-500">
-                          No distribution rows.
+                        <td colSpan={5} className="px-3 py-3 text-center text-slate-500">
+                          {viewReceipt.purpose === "NGO Operations"
+                            ? "Core funding — nothing is released to a beneficiary."
+                            : "No distribution rows."}
                         </td>
                       </tr>
                     )}
@@ -1162,6 +1652,8 @@ export default function DonationReceiptsPage() {
           { key: "voucherType", label: "Voucher Type (BRV/CRV)" },
           { key: "costCenterId", label: "Fund / Cost Center ID" },
           { key: "instrumentNo", label: "Instrument / Cheque No" },
+          { key: "purpose", label: "Purpose (Program / NGO Operations)" },
+          { key: "adminSharePercent", label: "NGO Share % of the donation" },
           { key: "doneeId", label: "Donee ID" },
           { key: "category", label: "Category" },
           { key: "amount", label: "Amount" },
@@ -1176,6 +1668,8 @@ export default function DonationReceiptsPage() {
           donationDate: today,
           voucherType: "BRV",
           instrumentNo: "CHQ-88231",
+          purpose: "Program",
+          adminSharePercent: 10,
           category: "General Relief",
           amount: 5000,
           fromDate: monthStart(),

@@ -47,8 +47,19 @@ interface DisbursementLineRow {
   programName: string;
   instrumentNo: string;
   instrumentDate: string;
+  /** `YYYY-MM` of the receipt's schedule this line settles. */
+  monthKey: string;
   paidAmount: string;
   remarks: string;
+}
+
+/** One month of a receipt's release schedule (loaded when the receipt is picked). */
+interface ScheduleMonth {
+  monthKey: string;
+  monthLabel: string;
+  amount: number;
+  disbursedAmount: number;
+  remaining: number;
 }
 
 interface BatchRow {
@@ -81,6 +92,7 @@ interface LineForm {
   doneeName: string;
   doneeCategory: string;
   programName: string;
+  monthKey: string;
   paidAmount: string;
   remarks: string;
 }
@@ -105,6 +117,7 @@ const blankLine = (): LineForm => ({
   doneeName: "",
   doneeCategory: "",
   programName: "",
+  monthKey: "",
   paidAmount: "",
   remarks: "",
 });
@@ -128,6 +141,39 @@ export default function DisbursementsPage() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [form, setForm] = useState<BatchForm>(blankForm);
+  /** Month-wise schedule per receipt id, loaded as receipts are referenced. */
+  const [schedules, setSchedules] = useState<Record<string, ScheduleMonth[]>>({});
+
+  const loadSchedule = async (receiptId: string) => {
+    if (!receiptId || schedules[receiptId]) return;
+    try {
+      const res = await fetch(`/api/donations/receipts/${receiptId}`);
+      if (!res.ok) return;
+      const json = await readJson(res);
+      const rows = ((json.row?.distributions ?? []) as Array<{
+        monthKey: string;
+        monthLabel: string;
+        amount: string;
+        disbursedAmount: string;
+      }>).map((row) => {
+        const amount = Number(row.amount || 0);
+        const disbursed = Number(row.disbursedAmount || 0);
+        return {
+          monthKey: row.monthKey,
+          monthLabel: row.monthLabel || row.monthKey,
+          amount,
+          disbursedAmount: disbursed,
+          remaining: Number((amount - disbursed).toFixed(2)),
+        };
+      });
+      setSchedules((current) => ({ ...current, [receiptId]: rows }));
+    } catch {
+      /* the schedule is a convenience; the server picks a month anyway */
+    }
+  };
+
+  /** Months a payment can settle for a receipt; empty → no schedule recorded. */
+  const monthsFor = (receiptId: string): ScheduleMonth[] => schedules[receiptId] ?? [];
   const [savedBatch, setSavedBatch] = useState<Record<string, unknown> | null>(null);
   const [viewBatch, setViewBatch] = useState<BatchRow | null>(null);
   const [viewVoucherId, setViewVoucherId] = useState<number | null>(null);
@@ -267,11 +313,20 @@ export default function DisbursementsPage() {
                 doneeName: line.doneeName || "",
                 doneeCategory: line.doneeCategory || "",
                 programName: line.programName || "",
+                monthKey: line.monthKey || "",
                 paidAmount: String(line.paidAmount ?? ""),
                 remarks: line.remarks || "",
               }))
             : [blankLine()],
       });
+
+      const months = (json.months ?? {}) as Record<string, ScheduleMonth[]>;
+      if (Object.keys(months).length > 0) {
+        setSchedules((current) => ({ ...current, ...months }));
+      }
+      for (const line of batch.lines) {
+        if (line.receiptId) await loadSchedule(String(line.receiptId));
+      }
     } catch (err) {
       toast((err as Error).message, "error");
     } finally {
@@ -340,6 +395,7 @@ export default function DisbursementsPage() {
           doneeName: l.doneeName,
           doneeCategory: l.doneeCategory,
           programName: l.programName,
+          monthKey: l.monthKey,
           paidAmount: Number(l.paidAmount),
         })),
       },
@@ -381,7 +437,7 @@ export default function DisbursementsPage() {
 
   /** One template for the heading row and every beneficiary line row. */
   const LINE_GRID =
-    "grid grid-cols-[34px_140px_minmax(170px,1.1fr)_170px_minmax(160px,1fr)_130px_minmax(150px,1fr)_minmax(150px,1fr)_36px]";
+    "grid grid-cols-[34px_130px_minmax(160px,1.1fr)_150px_140px_minmax(150px,1fr)_120px_minmax(140px,1fr)_minmax(140px,1fr)_36px]";
 
   const formTotal = useMemo(
     () => form.lines.reduce((sum, line) => sum + Number(line.paidAmount || 0), 0),
@@ -778,7 +834,7 @@ export default function DisbursementsPage() {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <div className="min-w-[1180px]">
+                  <div className="min-w-[1300px]">
                     <div
                       className={`${LINE_GRID} gap-x-2 px-3 py-1.5 border-b border-slate-200 bg-white text-[10px] font-bold uppercase tracking-wide text-slate-500`}
                     >
@@ -786,6 +842,7 @@ export default function DisbursementsPage() {
                       <span>Membership no</span>
                       <span>Donor</span>
                       <span>Receipt ref</span>
+                      <span>Month</span>
                       <span>Donee / beneficiary</span>
                       <span className="text-right">Amount (PKR)</span>
                       <span>Program / purpose</span>
@@ -832,6 +889,27 @@ export default function DisbursementsPage() {
                                 const json = await readJson(res);
                                 const receipt = json.row;
                                 if (!receipt) return;
+                                const months = ((receipt.distributions ?? []) as Array<{
+                                  monthKey: string;
+                                  monthLabel: string;
+                                  amount: string;
+                                  disbursedAmount: string;
+                                }>).map((row) => {
+                                  const amount = Number(row.amount || 0);
+                                  const disbursed = Number(row.disbursedAmount || 0);
+                                  return {
+                                    monthKey: row.monthKey,
+                                    monthLabel: row.monthLabel || row.monthKey,
+                                    amount,
+                                    disbursedAmount: disbursed,
+                                    remaining: Number((amount - disbursed).toFixed(2)),
+                                  };
+                                });
+                                setSchedules((current) => ({
+                                  ...current,
+                                  [String(option.id)]: months,
+                                }));
+                                const open = months.find((month) => month.remaining > 0) ?? months[0];
                                 update({
                                   receiptNo: receipt.receiptNo ?? "",
                                   receiptDate: receipt.receiptDate ?? "",
@@ -839,8 +917,10 @@ export default function DisbursementsPage() {
                                     ? String(receipt.donorId)
                                     : line.donorId,
                                   donorName: receipt.donorName ?? "",
+                                  monthKey: open?.monthKey ?? "",
                                   paidAmount:
-                                    line.paidAmount || String(receipt.totalAmount ?? ""),
+                                    line.paidAmount ||
+                                    String(open?.remaining ?? receipt.totalAmount ?? ""),
                                   doneeId:
                                     receipt.lines?.[0]?.doneeId
                                       ? String(receipt.lines[0].doneeId)
@@ -855,6 +935,52 @@ export default function DisbursementsPage() {
                             placeholder="Receipt no."
                             emptyLabel="No receipt reference"
                           />
+                          {(() => {
+                            const months = monthsFor(line.receiptId);
+                            if (line.receiptId && months.length === 0) {
+                              return (
+                                <span className="text-[10px] text-slate-400">
+                                  Loading months…
+                                </span>
+                              );
+                            }
+                            if (months.length === 0) {
+                              return (
+                                <span className="text-[10px] text-slate-400">
+                                  Pick a receipt
+                                </span>
+                              );
+                            }
+                            const chosen =
+                              months.find((month) => month.monthKey === line.monthKey) ??
+                              months.find((month) => month.remaining > 0) ??
+                              months[months.length - 1];
+                            return (
+                              <select
+                                value={chosen?.monthKey ?? ""}
+                                onChange={(event) => {
+                                  const month = months.find(
+                                    (item) => item.monthKey === event.target.value
+                                  );
+                                  update({
+                                    monthKey: event.target.value,
+                                    paidAmount:
+                                      month && month.remaining > 0
+                                        ? String(month.remaining)
+                                        : line.paidAmount,
+                                  });
+                                }}
+                                className="text-[11px]"
+                                title="Month of the receipt's schedule this payment settles"
+                              >
+                                {months.map((month) => (
+                                  <option key={month.monthKey} value={month.monthKey}>
+                                    {month.monthLabel} · open {formatNum(month.remaining)}
+                                  </option>
+                                ))}
+                              </select>
+                            );
+                          })()}
                           <LookupSelect
                             entity="donees"
                             value={line.doneeId}

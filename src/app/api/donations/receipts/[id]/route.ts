@@ -9,7 +9,12 @@ import {
 } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
-import { postReceiptVoucher, rewriteReceiptLines } from "@/lib/receipts";
+import {
+  normalizePurpose,
+  postReceiptVoucher,
+  resolveNgoShare,
+  rewriteReceiptLines,
+} from "@/lib/receipts";
 import { eq } from "drizzle-orm";
 import { toUserMessage } from "@/lib/api-errors";
 
@@ -44,6 +49,10 @@ export async function GET(
         voucherId: donationReceipts.voucherId,
         voucherNo: donationReceipts.voucherNo,
         totalAmount: donationReceipts.totalAmount,
+        purpose: donationReceipts.purpose,
+        adminSharePercent: donationReceipts.adminSharePercent,
+        adminShareAmount: donationReceipts.adminShareAmount,
+        programAmount: donationReceipts.programAmount,
         remarks: donationReceipts.remarks,
         status: donationReceipts.status,
       })
@@ -156,6 +165,9 @@ export async function PATCH(
       totalAmount: Number(existing.totalAmount || 0),
       costCenterId: existing.costCenterId,
       createdBy: auth.user.fullName,
+      purpose: existing.purpose,
+      adminShareAmount: Number(existing.adminShareAmount || 0),
+      programAmount: Number(existing.programAmount || 0),
     });
 
     if (!result.voucher) {
@@ -201,32 +213,64 @@ export async function PATCH(
         : null
       : existing.costCenterId;
 
-    const hasLines = Array.isArray(body.lines) && body.lines.length > 0;
-    const linesChanged =
-      hasLines &&
+    const purpose =
+      body.purpose !== undefined ? normalizePurpose(body.purpose) : normalizePurpose(existing.purpose);
+    const adminSharePercent =
+      body.adminSharePercent !== undefined
+        ? Number(body.adminSharePercent)
+        : Number(existing.adminSharePercent || 0);
+
+    const inputLines = Array.isArray(body.lines) ? (body.lines as Record<string, unknown>[]) : [];
+    const hasLines = inputLines.length > 0;
+
+    // A programme receipt cannot be left without beneficiary lines; a core
+    // (NGO operations) receipt must never carry them.
+    if (purpose === "Program" && !hasLines) {
+      return NextResponse.json(
+        { error: "Please add at least one receipt detail line." },
+        { status: 400 }
+      );
+    }
+
+    if (purpose === "Program" && adminSharePercent >= 100) {
+      return NextResponse.json(
+        {
+          error:
+            "The NGO share cannot be 100% on a programme donation. Use purpose “NGO Operations” for core funding instead.",
+        },
+        { status: 400 }
+      );
+    }
+
+    const scheduleSignature = (rows: Array<Record<string, unknown>>) =>
       JSON.stringify(
-        (body.lines as Array<Record<string, unknown>>).map((line) => [
-          Number(line.doneeId || 0),
-          Number(line.amount || 0),
-          String(line.fromDate || ""),
-          String(line.toDate || ""),
-          String(line.category || ""),
-        ])
-      ) !==
-        JSON.stringify(
-          (
-            await db
-              .select()
-              .from(donationReceiptLines)
-              .where(eq(donationReceiptLines.receiptId, numId))
-          ).map((line) => [
-            Number(line.doneeId || 0),
-            Number(line.amount || 0),
-            String(line.fromDate || ""),
-            String(line.toDate || ""),
-            String(line.category || ""),
-          ])
-        );
+        rows
+          .map((row) => [Number(row.doneeId || 0), Number(row.amount || 0), String(row.fromDate || ""), String(row.toDate || "")])
+          .sort()
+      );
+
+    const existingLines = await db
+      .select()
+      .from(donationReceiptLines)
+      .where(eq(donationReceiptLines.receiptId, numId));
+
+    const headerLevelTotal =
+      purpose === "NGO Operations"
+        ? Number(body.amount !== undefined ? body.amount : existing.totalAmount) || 0
+        : Number(
+            inputLines.reduce((sum, line) => sum + Number(line.amount || 0), 0).toFixed(2)
+          );
+
+    const share = resolveNgoShare({
+      totalAmount: headerLevelTotal,
+      adminSharePercent,
+      purpose,
+    });
+
+    const linesChanged =
+      purpose !== normalizePurpose(existing.purpose) ||
+      adminSharePercent !== Number(existing.adminSharePercent || 0) ||
+      scheduleSignature(inputLines) !== scheduleSignature(existingLines as unknown as Array<Record<string, unknown>>);
 
     const { updated, totalAmount } = await db.transaction(async (tx) => {
       const [header] = await tx
@@ -242,32 +286,39 @@ export async function PATCH(
           instrumentDate: body.instrumentDate ?? existing.instrumentDate,
           voucherType,
           remarks: body.remarks ?? existing.remarks,
+          purpose: share.purpose,
+          adminSharePercent: share.percent.toFixed(2),
+          adminShareAmount: share.adminShare.toFixed(2),
+          programAmount: share.program.toFixed(2),
         })
         .where(eq(donationReceipts.id, numId))
         .returning();
 
-      let total = Number(existing.totalAmount || 0);
+      // The schedule is rebuilt on every save: that is what makes the auto-split
+      // editable month by month (and keeps the schedule aligned when the total
+      // or the NGO share changes).
+      const rewritten = await rewriteReceiptLines(tx, {
+        receiptId: numId,
+        donorId: donor.id,
+        costCenterId,
+        receiptDate,
+        lines: inputLines,
+        purpose: share.purpose,
+        adminSharePercent: share.percent,
+        amount: headerLevelTotal,
+      });
 
-      if (hasLines) {
-        const rewritten = await rewriteReceiptLines(tx, {
-          receiptId: numId,
-          donorId: donor.id,
-          costCenterId,
-          receiptDate,
-          lines: body.lines,
-        });
-        total = rewritten.totalAmount;
+      const [withTotal] = await tx
+        .update(donationReceipts)
+        .set({ totalAmount: rewritten.totalAmount.toFixed(2) })
+        .where(eq(donationReceipts.id, numId))
+        .returning();
 
-        const [withTotal] = await tx
-          .update(donationReceipts)
-          .set({ totalAmount: total.toFixed(2) })
-          .where(eq(donationReceipts.id, numId))
-          .returning();
-        return { updated: withTotal ?? header, totalAmount: total };
-      }
-
-      return { updated: header, totalAmount: total };
+      return { updated: withTotal ?? header, totalAmount: rewritten.totalAmount };
     });
+
+    // Month amounts are not posted to the ledger — only `totalAmount` is — so
+    // reshaping the schedule never forces a voucher re-post.
 
     // The voucher follows the receipt: cancel the old one (if any) and re-post so
     // the ledger always matches the receipt, even after an edit.
@@ -299,6 +350,9 @@ export async function PATCH(
         totalAmount,
         costCenterId,
         createdBy: auth.user.fullName,
+        purpose: share.purpose,
+        adminShareAmount: share.adminShare,
+        programAmount: share.program,
       });
 
       warning = posted.warning;

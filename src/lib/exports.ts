@@ -949,6 +949,18 @@ export function printVoucherA4(voucher: {
  * distribution and a three-way signature strip. Renders as a preview with a
  * print/close toolbar so the operator can check it before sending to the printer.
  */
+const MONTH_LABELS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/** `2026-03` (or an already formatted label) → `Mar 2026`. */
+export function formatMonthKey(monthKey?: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(String(monthKey ?? ""));
+  if (!match) return String(monthKey ?? "");
+  return `${MONTH_LABELS[Number(match[2]) - 1] ?? match[2]} ${match[1]}`;
+}
+
 export function printReceiptA4(receipt: {
   receiptNo: string;
   receiptDate: string;
@@ -961,6 +973,10 @@ export function printReceiptA4(receipt: {
   instrumentNo?: string;
   totalAmount: number;
   remarks?: string;
+  purpose?: string;
+  adminSharePercent?: number;
+  adminShareAmount?: number;
+  programAmount?: number;
   lines: Array<{
     doneeName?: string;
     category?: string;
@@ -973,11 +989,19 @@ export function printReceiptA4(receipt: {
     monthLabel: string;
     doneeName?: string;
     amount: number;
+    disbursedAmount?: number;
   }>;
 }, options: { paper?: PrintPaper; target?: Window | null } = {}): void {
   const paper: PrintPaper = options.paper === "A5" ? "A5" : "A4";
   const lines = receipt.lines ?? [];
   const distributions = receipt.distributions ?? [];
+  const isNgoPurpose = (receipt.purpose || "Program") === "NGO Operations";
+  const adminShare = Number(receipt.adminShareAmount || 0);
+  const programAmount = Number(
+    receipt.programAmount !== undefined
+      ? receipt.programAmount
+      : receipt.totalAmount - adminShare
+  );
 
   const lineRows = lines.length
     ? lines
@@ -994,12 +1018,14 @@ export function printReceiptA4(receipt: {
         .join("")
     : `<tr><td class="center" colspan="6">No beneficiary lines recorded on this receipt.</td></tr>`;
 
+  const distTotal = distributions.reduce((sum, dist) => sum + Number(dist.amount || 0), 0);
   const distRows = distributions
     .map(
       (dist) => `<tr>
-      <td>${escapeHtml(dist.monthLabel)}</td>
+      <td>${escapeHtml(formatMonthKey(dist.monthLabel))}</td>
       <td>${escapeHtml(dist.doneeName || "General Welfare")}</td>
       <td class="num">${formatNum(dist.amount)}</td>
+      <td class="num">${dist.disbursedAmount === undefined ? "—" : formatNum(dist.disbursedAmount)}</td>
     </tr>`
     )
     .join("");
@@ -1035,6 +1061,31 @@ export function printReceiptA4(receipt: {
       </div>
     </div>
 
+    ${
+      isNgoPurpose || adminShare > 0
+        ? `<div class="box">
+             <div class="box-title">How this donation is used</div>
+             <div class="grid">
+               ${
+                 isNgoPurpose
+                   ? `<div class="kv"><span class="k">Purpose</span><span>NGO operations &amp; running costs</span></div>`
+                   : `<div class="kv"><span class="k">Purpose</span><span>Beneficiary support${
+                       adminShare > 0
+                         ? ` · NGO share ${escapeHtml(String(receipt.adminSharePercent ?? 0))}%`
+                         : ""
+                     }</span></div>`
+               }
+               ${
+                 adminShare > 0
+                   ? `<div class="kv"><span class="k">NGO operations</span><span>PKR ${formatNum(adminShare)}</span></div>
+                      <div class="kv"><span class="k">To beneficiaries</span><span>PKR ${formatNum(programAmount)}</span></div>`
+                   : ""
+               }
+             </div>
+           </div>`
+        : ""
+    }
+
     <div class="amount-words">
       Received with thanks the sum of <b>${escapeHtml(amountInWords(receipt.totalAmount))}</b>
       <span class="sub">(PKR ${formatNum(receipt.totalAmount)})</span>
@@ -1063,10 +1114,15 @@ export function printReceiptA4(receipt: {
     ${
       distributions.length > 0
         ? `<div class="box" style="margin-top:10px;">
-             <div class="box-title">Month-wise support distribution</div>
+             <div class="box-title">Month-wise release schedule</div>
              <table>
-               <thead><tr><th>Month</th><th>Beneficiary</th><th class="num">Allocated (PKR)</th></tr></thead>
+               <thead><tr><th>Month</th><th>Beneficiary</th><th class="num">Allocated (PKR)</th><th class="num">Released (PKR)</th></tr></thead>
                <tbody>${distRows}</tbody>
+               <tfoot><tr><td colspan="2" class="num">Total to be released</td><td class="num">${formatNum(
+                 distTotal
+               )}</td><td class="num">${formatNum(
+                 distributions.reduce((sum, dist) => sum + Number(dist.disbursedAmount || 0), 0)
+               )}</td></tr></tfoot>
              </table>
            </div>`
         : ""
@@ -1113,6 +1169,8 @@ export function printDisbursementA4(batch: {
     doneeName?: string;
     doneeCategory?: string;
     programName?: string;
+    /** `YYYY-MM` of the receipt's schedule this line settles. */
+    monthKey?: string;
     paidAmount: number;
   }>;
 }, options: { paper?: PrintPaper; target?: Window | null } = {}): void {
@@ -1126,6 +1184,7 @@ export function printDisbursementA4(batch: {
           (line, index) => `<tr>
         <td class="center">${index + 1}</td>
         <td class="mono">${escapeHtml(line.receiptNo || "—")}</td>
+        <td>${escapeHtml(formatMonthKey(line.monthKey) || "—")}</td>
         <td>${escapeHtml(line.donorName || "—")}</td>
         <td>${escapeHtml(line.doneeName || "General Welfare")}</td>
         <td>${escapeHtml(line.doneeCategory || "—")}</td>
@@ -1134,7 +1193,7 @@ export function printDisbursementA4(batch: {
       </tr>`
         )
         .join("")
-    : `<tr><td class="center" colspan="7">No beneficiary lines recorded on this batch.</td></tr>`;
+    : `<tr><td class="center" colspan="8">No beneficiary lines recorded on this batch.</td></tr>`;
 
   const html = `
     <div class="header">
@@ -1173,6 +1232,7 @@ export function printDisbursementA4(batch: {
         <tr>
           <th class="center" style="width:34px;">#</th>
           <th style="width:120px;">Receipt ref</th>
+          <th style="width:90px;">Month</th>
           <th>Donor</th>
           <th>Donee / beneficiary</th>
           <th style="width:110px;">Category</th>
@@ -1183,7 +1243,7 @@ export function printDisbursementA4(batch: {
       <tbody>${rows}</tbody>
       <tfoot>
         <tr>
-          <td colspan="6" class="num">Total disbursed — ${escapeHtml(
+          <td colspan="7" class="num">Total disbursed — ${escapeHtml(
             amountInWords(batch.totalAmount || paidTotal)
           )}</td>
           <td class="num">${formatNum(batch.totalAmount || paidTotal)}</td>
