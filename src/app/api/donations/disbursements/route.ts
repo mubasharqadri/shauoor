@@ -20,8 +20,11 @@ import {
 } from "@/lib/list-query";
 import { toUserMessage } from "@/lib/api-errors";
 import {
+  pickMonth,
+  receiptSchedules,
   resolveDisbursementLines,
   type DisbursementLineInput,
+  type ReceiptMonth,
 } from "@/lib/disbursements";
 
 /**
@@ -156,9 +159,18 @@ export async function GET(req: NextRequest) {
       lines: linesByBatch.get(batch.id) ?? [],
     }));
 
-    return NextResponse.json(
-      buildListResult(enriched, Number(totalRows[0]?.value ?? 0), params)
+    // Month-wise schedule of every receipt on this page: the editor needs it to
+    // offer the months a payment can settle and to show what is still open.
+    const scheduleMap = await receiptSchedules(
+      enriched.flatMap((batch) => batch.lines.map((line) => Number(line.receiptId ?? 0)))
     );
+    const months: Record<string, ReceiptMonth[]> = {};
+    for (const [receiptId, list] of scheduleMap.entries()) {
+      months[String(receiptId)] = list;
+    }
+
+    const result = buildListResult(enriched, Number(totalRows[0]?.value ?? 0), params);
+    return NextResponse.json({ ...result, months });
   } catch (err) {
     console.error("GET disbursements error:", err);
     return NextResponse.json(
@@ -192,13 +204,25 @@ async function insertBatch(input: {
     remarks?: string;
     instrumentNo?: string;
     instrumentDate?: string;
+    monthKey?: string;
   }>;
   createdBy: string;
 }) {
-  const totalAmount = input.lines.reduce(
-    (sum, line) => sum + Number(line.paidAmount || 0),
-    0
+  const scheduleMap = await receiptSchedules(
+    input.lines.map((line) => Number(line.receiptId ?? 0))
   );
+  const lines = input.lines.map((line) => {
+    const month = line.receiptId
+      ? pickMonth(scheduleMap.get(Number(line.receiptId)), line.monthKey)
+      : null;
+    return {
+      ...line,
+      monthKey: month?.monthKey ?? "",
+      paidAmount: Number(line.paidAmount || 0) || (month?.remaining ?? 0),
+    };
+  });
+
+  const totalAmount = lines.reduce((sum, line) => sum + Number(line.paidAmount || 0), 0);
   const batchNo = await nextBatchNo();
 
   const [created] = await db
@@ -217,11 +241,12 @@ async function insertBatch(input: {
     })
     .returning();
 
-  if (input.lines.length > 0) {
+  if (lines.length > 0) {
     await db.insert(disbursementLines).values(
-      input.lines.map((line, index) => ({
+      lines.map((line, index) => ({
         batchId: created.id,
         receiptId: line.receiptId ? Number(line.receiptId) : null,
+        monthKey: line.monthKey || "",
         receiptNo: line.receiptNo || "",
         receiptSerial: index + 1,
         receiptDate: line.receiptDate || "",
@@ -340,6 +365,22 @@ export async function POST(req: NextRequest) {
       inputLines = resolved.lines;
     }
 
+    // Place every line on its receipt's schedule month (the earliest month with
+    // money left unless the operator picked one) before totals are computed.
+    const scheduleMap = await receiptSchedules(
+      inputLines.map((line: DisbursementLineInput) => Number(line.receiptId ?? 0))
+    );
+    inputLines = inputLines.map((line: DisbursementLineInput & { monthKey?: string }) => {
+      const month = line.receiptId
+        ? pickMonth(scheduleMap.get(Number(line.receiptId)), line.monthKey)
+        : null;
+      return {
+        ...line,
+        monthKey: month?.monthKey ?? "",
+        paidAmount: Number(line.paidAmount || 0) || (month?.remaining ?? 0),
+      };
+    });
+
     const totalAmount = inputLines.reduce(
       (s: number, l: { paidAmount: number }) => s + Number(l.paidAmount || 0),
       0
@@ -366,6 +407,7 @@ export async function POST(req: NextRequest) {
       await db.insert(disbursementLines).values({
         batchId: created.id,
         receiptId: l.receiptId ? Number(l.receiptId) : null,
+        monthKey: l.monthKey || "",
         receiptNo: l.receiptNo || "",
         receiptSerial: Number(l.receiptSerial || 1),
         receiptDate: l.receiptDate || "",

@@ -6,7 +6,7 @@
 - **Node.js Target:** `24.14.1` (`.nvmrc` / `.node-version`) · **TypeScript Target:** `ES2024`
 - **Framework:** Next.js `^16.5.3` (App Router + `(erp)` server-layout auth guard) · React `^19.3.1` · Tailwind CSS `^4.3.5`
 - **Database:** PostgreSQL + Drizzle ORM `^0.45.4` (`pg` `^8.23.1`)
-- **Scale:** `46` PostgreSQL tables · `105` explicit Drizzle indexes (`151` total PG indexes) · `99` API route handlers · `51` UI pages · `199` source files under `src/`
+- **Scale:** `46` PostgreSQL tables · `106` explicit Drizzle indexes (`152` total PG indexes) · `99` API route handlers · `51` UI pages · `199` source files under `src/`
 - **Last Synced:** `2026-12-29`
 <!-- SYNC:METRICS:END -->
 
@@ -116,8 +116,9 @@
 
 ### 6.4 Donation Receipts (`/donations/receipts` · `/api/donations/receipts`)
 - Master-detail receipt creation with multiple beneficiary detail lines and fund restriction toggle.
-- **Month-Wise Auto-Distribution**: `splitByMonth()` automatically splits `fromDate → toDate` ranges into equal monthly entries in `donation_distributions`.
-- **Automatic Double-Entry Voucher Posting**: Automatically posts `CRV` (Cash Receipt) or `BRV` (Bank Receipt) — `Dr Cash/Bank`, `Cr Donation Income / Zakat Income` with donor partner subledger link.
+- **Month-Wise Release Schedule (auto, then editable)**: one donation may cover one month or many. `fromDate → toDate` is split into equal monthly amounts in `donation_distributions`, and every line shows that schedule in the form — expand it and type a different amount for any month (e.g. 60 % in the first month). The schedule must still add up to the line, so the receipt and the schedule can never disagree; “Reset to equal split” restores the automatic figures. The same month-wise schedule drives disbursements.
+- **Purpose & NGO operations share**: each receipt is either **Program** (beneficiary support, needs lines) or **NGO Operations** (core funding for salaries, rent, utilities — no beneficiary lines, no schedule). A programme donation can also carry an **NGO share %** that is kept for running costs; the form shows donation → NGO share → to beneficiaries live, and only the beneficiary part is scheduled for release.
+- **Automatic Double-Entry Voucher Posting**: Automatically posts `CRV` (Cash Receipt) or `BRV` (Bank Receipt) — `Dr Cash/Bank`, `Cr Donation Income / Zakat Income` with donor partner subledger link. When an NGO share is deducted the credit is split: `Cr Donation Income` for the programme part and `Cr NGO Operations Income (4030)` for the running-cost part, so programme income is never overstated. A core-funding receipt credits `4030` directly.
 - Actions: View details + monthly schedule, A4 Receipt Print, 80mm Thermal Print, Email PDF to donor (logged to `email_outbox`), Cancel (cancels linked voucher too), and Delete.
 - **Single-receipt print** hydrates the receipt lines/distribution first (the grid endpoint stays light), then renders a professional A4/A5 receipt: donor & payment summary, amount in words, beneficiary lines, month-wise distribution, remarks and three signatures.
 - List exports follow the same rule as donors: Excel = every column, PDF/print = important columns only. All documents use the ink-light house style (pale header wash, hairline grid, soft greys).
@@ -126,8 +127,10 @@
 - Batch → lines workflow (`draft → approved → paid / cancelled`) linking back to source donor receipts, donees, and cost centers.
 - Workflow timestamps & staff tracking (`generatedBy`, `approvedBy`, `proceededBy`).
 - Marking a batch **Paid** automatically posts a `CPV` or `BPV` payment voucher (`Dr Welfare Relief Expense`, `Cr Cash/Bank`).
-- **Beneficiary lines editor**: one heading row, one single-line row per beneficiary (membership no · donor · receipt ref · donee · amount · program · remark · remove) inside a horizontally scrollable sheet, with a live count badge and running total.
-- A4/A5 Landscape batch sheet with grid lines: batch summary, one row per paid beneficiary, total in words and four signature lines. Single-batch print hydrates its lines first, so it never prints an empty sheet.
+- **Monthly disbursement basis**: each line settles one month of its receipt's schedule. Picking a receipt fills the open month and its remaining amount; the operator can switch to another month. Months show what is still open (`allocated − released`).
+- **The schedule follows the money**: marking a batch paid, cancelling it or deleting it recalculates `donation_distributions.disbursed_amount` from the paid batches (idempotent — no double counting), so donors, receipts and the donor portal always show what has actually been released. Over-payments roll forward to the next month instead of being lost.
+- **Beneficiary lines editor**: one heading row, one single-line row per beneficiary (membership no · donor · receipt ref · month · donee · amount · program · remark · remove) inside a horizontally scrollable sheet, with a live count badge and running total.
+- A4/A5 Landscape batch sheet with grid lines: batch summary, one row per paid beneficiary including the schedule **month**, total in words and four signature lines. Single-batch print hydrates its lines first, so it never prints an empty sheet.
 
 ---
 
@@ -230,7 +233,7 @@ Implemented in `src/lib/exports.ts` & `src/components/ExportButtons.tsx`:
 ## 16. Database Schema Inventory (Auto-Synced)
 
 <!-- SYNC:TABLES:START -->
-**46 PostgreSQL Tables (`105` explicit Drizzle indexes):**
+**46 PostgreSQL Tables (`106` explicit Drizzle indexes):**
 1. `companies` · 2. `countries` · 3. `provinces` · 4. `districts` · 5. `cities` · 6. `areas` · 7. `cost_centers` · 8. `roles` · 9. `users` · 10. `audit_logs` · 11. `donors` · 12. `donees` · 13. `case_coordinators` · 14. `accounts` · 15. `vouchers` · 16. `voucher_lines` · 17. `voucher_analytical_lines` · 18. `donation_receipts` · 19. `donation_receipt_lines` · 20. `donation_distributions` · 21. `disbursement_batches` · 22. `disbursement_lines` · 23. `campaigns` · 24. `leads` · 25. `employees` · 26. `attendance_logs` · 27. `remote_work_requests` · 28. `leave_requests` · 29. `tax_slabs` · 30. `salary_runs` · 31. `salary_slips` · 32. `employee_advances` · 33. `employee_loans` · 34. `vendors` · 35. `volunteers` · 36. `missions` · 37. `mission_assignments` · 38. `mission_results` · 39. `posts` · 40. `media_assets` · 41. `contact_messages` · 42. `site_pages` · 43. `email_outbox` · 44. `mission_types_custom` · 45. `nadra_records` · 46. `donor_impact_links`
 <!-- SYNC:TABLES:END -->
 

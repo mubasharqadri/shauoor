@@ -20,6 +20,9 @@ export async function POST(
       id: donationReceipts.id,
       receiptNo: donationReceipts.receiptNo,
       totalAmount: donationReceipts.totalAmount,
+      purpose: donationReceipts.purpose,
+      adminShareAmount: donationReceipts.adminShareAmount,
+      programAmount: donationReceipts.programAmount,
       donorName: donors.name,
       donorEmail: donors.email,
       portalEmail: donors.portalEmail,
@@ -40,9 +43,18 @@ export async function POST(
     .values({
       toEmail: targetEmail,
       subject: `Official Donation Receipt ${receipt.receiptNo} — Shauoor Welfare Society`,
-      body: `Dear ${receipt.donorName}, thank you for your generous contribution of PKR ${Number(
-        receipt.totalAmount
-      ).toLocaleString()}. Attached is your official receipt PDF (${receipt.receiptNo}.pdf).`,
+      body:
+        `Dear ${receipt.donorName}, thank you for your generous contribution of PKR ${Number(
+          receipt.totalAmount
+        ).toLocaleString()}` +
+        (receipt.purpose === "NGO Operations"
+          ? " towards our NGO operations and running costs."
+          : Number(receipt.adminShareAmount || 0) > 0
+            ? ` — PKR ${Number(receipt.programAmount).toLocaleString()} for beneficiary support and PKR ${Number(
+                receipt.adminShareAmount
+              ).toLocaleString()} towards our running costs.`
+            : ".") +
+        ` Attached is your official receipt PDF (${receipt.receiptNo}.pdf).`,
       attachmentName: `${receipt.receiptNo}.pdf`,
       module: "receipts",
       recordId: String(receipt.id),

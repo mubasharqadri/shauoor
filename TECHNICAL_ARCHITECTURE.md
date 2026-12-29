@@ -6,7 +6,7 @@
 - **Node.js Target:** `24.14.1` (`.nvmrc` / `.node-version`) · **TypeScript Target:** `ES2024`
 - **Framework:** Next.js `^16.5.3` (App Router + `(erp)` server-layout auth guard) · React `^19.3.1` · Tailwind CSS `^4.3.5`
 - **Database:** PostgreSQL + Drizzle ORM `^0.45.4` (`pg` `^8.23.1`)
-- **Scale:** `46` PostgreSQL tables · `105` explicit Drizzle indexes (`151` total PG indexes) · `99` API route handlers · `51` UI pages · `199` source files under `src/`
+- **Scale:** `46` PostgreSQL tables · `106` explicit Drizzle indexes (`152` total PG indexes) · `99` API route handlers · `51` UI pages · `199` source files under `src/`
 - **Last Synced:** `2026-12-29`
 <!-- SYNC:METRICS:END -->
 
@@ -182,12 +182,17 @@ Implemented in `src/lib/permissions.ts` and `src/lib/access.ts`:
 ## 8. Donations & Disbursements Data Flows
 
 1. **Donation Receipt Creation (`POST /api/donations/receipts`)**:
-   - Auto-posts `CRV` (`1000 Cash`) or `BRV` (`1010 Bank`) debit against `4010 Zakat Donation Income` (for Zakat donors) or `4000 General Donation Income` with `partnerType = "donor"`.
-   - Calls `splitByMonth(amount, fromDate, toDate)` to split multi-month sponsorship periods into equal monthly allocations (with remainder assigned to the final month) inside `donation_distributions`.
-2. **Receipt Cancellation (`PATCH /api/donations/receipts/[id]`)**:
-   - Marks both `donation_receipts.status = "cancelled"` and the linked `vouchers.status = "cancelled"`.
+   - `purpose` decides the shape of the document: `Program` (beneficiary support, needs detail lines) or `NGO Operations` (core funding, no lines, no schedule).
+   - `resolveNgoShare()` derives `admin_share_amount = total × %` and `program_amount = total − share`; `total_amount` always stays the **gross** money received. A programme share of 100 % is rejected (use the NGO operations purpose instead).
+   - `scheduleForLine()` builds `donation_distributions`: the operator's editable month amounts when supplied, otherwise `splitByMonth(amount, fromDate, toDate)` (equal split, remainder on the final month, 60-month guard). Either way the schedule is reconciled to the line it belongs to, so it can never disagree with the receipt. Only the programme part (`line × (100 − share)`) is scheduled, and the whole schedule always adds up to `program_amount`.
+   - Auto-posts `CRV` (`1000 Cash`) or `BRV` (`1010 Bank`) debit against `4010 Zakat Donation Income` (Zakat donors), `4030 NGO Operations Income` (core funding) or `4000 General Donation Income` with `partnerType = "donor"`. When a share is deducted the credit is split between the donation income account (`4030` for core funding) and `4030` for the running-cost part, so programme income is not overstated.
+2. **Receipt Cancellation / Edit (`PATCH /api/donations/receipts/[id]`)**:
+   - Cancel marks both `donation_receipts.status = "cancelled"` and the linked `vouchers.status = "cancelled"`.
+   - An edit rebuilds the lines and the schedule; `disbursed_amount` already recorded per month is carried over by `monthKey`, and the voucher is re-posted only when something the ledger cares about changed (total, purpose, share, donor, date, type, cost center).
 3. **Disbursement Batch Workflow (`POST` & `PATCH /api/donations/disbursements/[id]`)**:
    - Starts in `draft` → `approved` (logs `approvedBy`/`approvedAt`) → `paid` (logs `proceededBy`/`proceededAt` and auto-posts `CPV`/`BPV` `Dr 5000 Welfare Relief Expense` / `Cr 1000 or 1010 Cash/Bank`).
+   - Every line carries a `month_key` from its receipt's schedule (`pickMonth()` = requested month → earliest month with money left → last month) and the payment amount defaults to that month's `remaining`.
+   - `syncDisbursedAmounts()` recomputes `donation_distributions.disbursed_amount` from all **paid** batches after every pay / cancel / delete / line edit. Recomputing (instead of incrementing) keeps the figure correct whatever sequence the operator takes; over-payments roll forward into the next months and any excess stays visible on the last month.
 
 ---
 
@@ -315,12 +320,13 @@ Whenever you add or modify database tables, API routes, UI pages, libraries, com
 - `src/components/ShareActions.tsx`
 - `src/components/VoucherViewDialog.tsx`
 
-### Database Layer (`src/db/` & `database/` — 6 files)
+### Database Layer (`src/db/` & `database/` — 7 files)
 - `src/db/index.ts`
 - `src/db/schema.ts`
 - `src/db/seed.ts`
 - `database/import-db.mjs`
 - `database/patches/2026-12-28-donations-fields-and-case-coordinators.sql`
+- `database/patches/2026-12-29-monthly-schedules-and-ngo-share.sql`
 - `database/shauoor_ngo_complete.sql`
 
 ### UI Pages (`src/app/**/page.tsx` — 51 routes)

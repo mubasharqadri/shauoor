@@ -1,6 +1,13 @@
 import { db } from "@/db";
-import { donationReceiptLines, donationReceipts, donees } from "@/db/schema";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import {
+  disbursementBatches,
+  disbursementLines,
+  donationDistributions,
+  donationReceiptLines,
+  donationReceipts,
+  donees,
+} from "@/db/schema";
+import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import { resolveDonorsByReference } from "@/lib/receipts";
 
 /**
@@ -27,6 +34,9 @@ export interface DisbursementLineInput {
   remarks?: unknown;
   instrumentNo?: unknown;
   instrumentDate?: unknown;
+  /** `YYYY-MM` of the receipt's schedule this payment settles. */
+  monthKey?: unknown;
+  month?: unknown;
 }
 
 export interface ResolvedDisbursementLine {
@@ -44,14 +54,97 @@ export interface ResolvedDisbursementLine {
   remarks: string;
   instrumentNo: string;
   instrumentDate: string;
+  /** `YYYY-MM` of the receipt's month-wise schedule this payment settles. */
+  monthKey: string;
   /** Set when the row could not be linked to a donor. */
   error?: string;
+}
+
+/** One month of a receipt's release schedule, as the disbursement screen sees it. */
+export interface ReceiptMonth {
+  monthKey: string;
+  monthLabel: string;
+  amount: number;
+  disbursedAmount: number;
+  remaining: number;
 }
 
 export interface ResolveResult {
   lines: ResolvedDisbursementLine[];
   /** References that matched no donor (e.g. wrong membership numbers). */
   unresolved: Array<{ reference: string; reason: string }>;
+}
+
+const MONTH_LABELS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/** `2026-03` → `Mar 2026`. */
+function labelOf(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) return monthKey;
+  return `${MONTH_LABELS[Number(match[2]) - 1] ?? match[2]} ${match[1]}`;
+}
+
+/**
+ * Month-wise release schedule of the given receipts, in month order.
+ *
+ * This is the bridge between a donation and the welfare payments it funds: a
+ * donation that covers three months produces three schedule rows, and a payment
+ * is made against one of them.
+ */
+export async function receiptSchedules(
+  receiptIds: number[]
+): Promise<Map<number, ReceiptMonth[]>> {
+  const ids = Array.from(new Set(receiptIds.filter((id) => Number.isFinite(id) && id > 0)));
+  const result = new Map<number, ReceiptMonth[]>();
+  if (ids.length === 0) return result;
+
+  const rows = await db
+    .select({
+      receiptId: donationDistributions.receiptId,
+      monthKey: donationDistributions.monthKey,
+      monthLabel: donationDistributions.monthLabel,
+      amount: donationDistributions.amount,
+      disbursedAmount: donationDistributions.disbursedAmount,
+    })
+    .from(donationDistributions)
+    .where(inArray(donationDistributions.receiptId, ids))
+    .orderBy(asc(donationDistributions.monthKey), asc(donationDistributions.id));
+
+  for (const row of rows) {
+    const month: ReceiptMonth = {
+      monthKey: row.monthKey,
+      monthLabel: row.monthLabel || labelOf(row.monthKey),
+      amount: Number(row.amount || 0),
+      disbursedAmount: Number(row.disbursedAmount || 0),
+      remaining: 0,
+    };
+    month.remaining = Number((month.amount - month.disbursedAmount).toFixed(2));
+    const list = result.get(row.receiptId) ?? [];
+    list.push(month);
+    result.set(row.receiptId, list);
+  }
+
+  return result;
+}
+
+/**
+ * Picks the month a payment settles: the one the operator asked for, otherwise
+ * the earliest month that still has money left, otherwise the last month.
+ */
+export function pickMonth(
+  schedule: ReceiptMonth[] | undefined,
+  requested: unknown
+): ReceiptMonth | null {
+  if (!schedule || schedule.length === 0) return null;
+  const wanted = String(requested ?? "").slice(0, 7);
+  if (wanted) {
+    const exact = schedule.find((month) => month.monthKey === wanted);
+    if (exact) return exact;
+  }
+  return schedule.find((month) => month.remaining > 0) ?? schedule[schedule.length - 1];
 }
 
 /**
@@ -110,6 +203,7 @@ export async function resolveDisbursementLines(
   }
 
   const receiptIds = receiptRows.map((receipt) => receipt.id);
+  const schedules = await receiptSchedules(receiptIds);
   const lineRows =
     receiptIds.length === 0
       ? []
@@ -175,7 +269,14 @@ export async function resolveDisbursementLines(
 
     const beneficiary = receipt ? beneficiaryByReceipt.get(receipt.id) : undefined;
     const explicitDoneeId = row.doneeId ? Number(row.doneeId) : null;
-    const amount = Number(row.paidAmount ?? receipt?.totalAmount ?? 0);
+    const month = receipt
+      ? pickMonth(schedules.get(receipt.id), row.monthKey ?? row.month)
+      : null;
+    // A line settles a month, so it defaults to what that month still has open.
+    // Only a receipt without any schedule falls back to the whole amount (that is
+    // how imports behaved before schedules existed).
+    const fallbackAmount = month ? month.remaining : receipt?.totalAmount;
+    const amount = Number(row.paidAmount ?? fallbackAmount ?? 0);
 
     lines.push({
       membershipNo: (donor.membershipNo || "").trim() || String(donor.id),
@@ -192,6 +293,7 @@ export async function resolveDisbursementLines(
       remarks: String(row.remarks ?? ""),
       instrumentNo: String(row.instrumentNo ?? ""),
       instrumentDate: String(row.instrumentDate ?? ""),
+      monthKey: month?.monthKey ?? "",
     });
   }
 
@@ -237,4 +339,102 @@ export async function attachLineReferences(
       receiptDate: receipt.receiptDate,
     };
   });
+}
+
+/**
+ * Rebuilds `donationDistributions.disbursedAmount` from the paid batches.
+ *
+ * Recomputation instead of increments keeps the figure honest no matter how the
+ * operator got there (approve → pay → cancel, delete a batch, edit the lines of
+ * a paid batch, …). Money actually paid is allocated to the schedule months in
+ * order; anything beyond a month's amount spills onto the last month so an
+ * over-payment stays visible instead of being silently dropped.
+ */
+export async function syncDisbursedAmounts(receiptIds: number[]): Promise<void> {
+  const ids = Array.from(new Set(receiptIds.filter((id) => Number.isFinite(id) && id > 0)));
+  if (ids.length === 0) return;
+
+  const paidLines = await db
+    .select({
+      receiptId: disbursementLines.receiptId,
+      monthKey: disbursementLines.monthKey,
+      paidAmount: disbursementLines.paidAmount,
+    })
+    .from(disbursementLines)
+    .innerJoin(disbursementBatches, eq(disbursementLines.batchId, disbursementBatches.id))
+    .where(
+      and(eq(disbursementBatches.status, "paid"), inArray(disbursementLines.receiptId, ids))
+    );
+
+  const paidByMonth = new Map<string, number>();
+  const legacyPaid = new Map<number, number>();
+
+  for (const line of paidLines) {
+    if (line.receiptId === null) continue;
+    const paid = Number(line.paidAmount || 0);
+    if (paid <= 0) continue;
+    if (!line.monthKey) {
+      // Payments from before the schedule existed: spread over the months in order.
+      legacyPaid.set(
+        line.receiptId,
+        Number(((legacyPaid.get(line.receiptId) ?? 0) + paid).toFixed(2))
+      );
+      continue;
+    }
+    const key = `${line.receiptId}|${line.monthKey}`;
+    paidByMonth.set(key, Number(((paidByMonth.get(key) ?? 0) + paid).toFixed(2)));
+  }
+
+  const rows = await db
+    .select({
+      id: donationDistributions.id,
+      receiptId: donationDistributions.receiptId,
+      monthKey: donationDistributions.monthKey,
+      amount: donationDistributions.amount,
+      disbursedAmount: donationDistributions.disbursedAmount,
+    })
+    .from(donationDistributions)
+    .where(inArray(donationDistributions.receiptId, ids))
+    .orderBy(asc(donationDistributions.monthKey), asc(donationDistributions.id));
+
+  const byReceipt = new Map<number, typeof rows>();
+  for (const row of rows) {
+    const list = byReceipt.get(row.receiptId) ?? [];
+    list.push(row);
+    byReceipt.set(row.receiptId, list);
+  }
+
+  for (const [receiptId, list] of byReceipt.entries()) {
+    // Money is applied month by month, in month order: whatever a month's
+    // payments exceed is carried into the next month, so an early over-payment
+    // is still visible as progress further down the schedule.
+    let carry = legacyPaid.get(receiptId) ?? 0;
+    const seenMonths = new Set<string>();
+
+    for (const row of list) {
+      if (!seenMonths.has(row.monthKey)) {
+        seenMonths.add(row.monthKey);
+        carry += paidByMonth.get(`${receiptId}|${row.monthKey}`) ?? 0;
+      }
+      const capacity = Math.max(0, Number(row.amount || 0));
+      const take = Number(Math.min(capacity, Math.max(0, carry)).toFixed(2));
+      carry = Number((carry - take).toFixed(2));
+      if (take === Number(row.disbursedAmount || 0)) continue;
+      await db
+        .update(donationDistributions)
+        .set({ disbursedAmount: take.toFixed(2) })
+        .where(eq(donationDistributions.id, row.id));
+    }
+
+    // Paid beyond the whole schedule: keep it on the last month rather than
+    // silently dropping the difference.
+    if (carry > 0 && list.length > 0) {
+      const last = list[list.length - 1];
+      const value = Number((Number(last.amount || 0) + carry).toFixed(2));
+      await db
+        .update(donationDistributions)
+        .set({ disbursedAmount: value.toFixed(2) })
+        .where(eq(donationDistributions.id, last.id));
+    }
+  }
 }

@@ -155,6 +155,7 @@ DROP INDEX IF EXISTS public.idx_donees_name;
 DROP INDEX IF EXISTS public.idx_donees_city;
 DROP INDEX IF EXISTS public.idx_donees_category;
 DROP INDEX IF EXISTS public.idx_dlines_donor;
+DROP INDEX IF EXISTS public.idx_dlines_month;
 DROP INDEX IF EXISTS public.idx_dlines_donee;
 DROP INDEX IF EXISTS public.idx_dlines_batch;
 DROP INDEX IF EXISTS public.idx_districts_province;
@@ -840,6 +841,7 @@ CREATE TABLE public.disbursement_lines (
     program_name text DEFAULT ''::text,
     instrument_no text DEFAULT ''::text,
     instrument_date text DEFAULT ''::text,
+    month_key text DEFAULT ''::text,
     paid_amount numeric(14,2) DEFAULT '0'::numeric NOT NULL,
     remarks text DEFAULT ''::text
 );
@@ -990,6 +992,10 @@ CREATE TABLE public.donation_receipts (
     voucher_id integer,
     voucher_no text DEFAULT ''::text,
     total_amount numeric(14,2) DEFAULT '0'::numeric NOT NULL,
+    purpose text DEFAULT 'Program'::text NOT NULL,
+    admin_share_percent numeric(5,2) DEFAULT '0'::numeric NOT NULL,
+    admin_share_amount numeric(14,2) DEFAULT '0'::numeric NOT NULL,
+    program_amount numeric(14,2) DEFAULT '0'::numeric NOT NULL,
     remarks text DEFAULT ''::text,
     status text DEFAULT 'active'::text NOT NULL,
     created_by text DEFAULT 'System'::text,
@@ -3937,6 +3943,13 @@ CREATE INDEX idx_dlines_donee ON public.disbursement_lines USING btree (donee_id
 --
 
 CREATE INDEX idx_dlines_donor ON public.disbursement_lines USING btree (donor_id);
+
+
+--
+-- Name: idx_dlines_month; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_dlines_month ON public.disbursement_lines USING btree (month_key);
 
 
 --

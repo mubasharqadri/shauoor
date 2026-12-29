@@ -24,6 +24,15 @@ import {
  * the donation.
  */
 
+/** One month of a receipt line's release schedule. */
+/** Income account used for NGO running-cost money. */
+export const NGO_INCOME_CODE = "4030";
+
+export interface ReceiptMonthInput {
+  monthKey?: unknown;
+  amount?: unknown;
+}
+
 export interface ReceiptLineInput {
   doneeId?: unknown;
   category?: unknown;
@@ -32,6 +41,8 @@ export interface ReceiptLineInput {
   fromDate?: unknown;
   toDate?: unknown;
   remarks?: unknown;
+  /** Explicit month-wise amounts; omitted → equal split across the period. */
+  months?: ReceiptMonthInput[];
 }
 
 export interface ReceiptVoucherInput {
@@ -45,6 +56,75 @@ export interface ReceiptVoucherInput {
   totalAmount: number;
   costCenterId: number | null;
   createdBy: string;
+  /** `Program` (default) or `NGO Operations`. */
+  purpose?: string;
+  /** Money kept for the NGO's own running costs. */
+  adminShareAmount?: number;
+  /** Money that actually reaches beneficiaries. */
+  programAmount?: number;
+}
+
+const MONTH_LABELS = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/** `2026-03` → `Mar 2026`. */
+export function monthLabelFor(monthKey: string): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(monthKey);
+  if (!match) return monthKey;
+  const monthIndex = Number(match[2]) - 1;
+  return `${MONTH_LABELS[monthIndex] ?? match[2]} ${match[1]}`;
+}
+
+/** True for a well-formed `YYYY-MM` key. */
+export function isValidMonthKey(value: unknown): boolean {
+  return typeof value === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
+}
+
+/** Normalises the purpose field of a receipt. */
+export function normalizePurpose(value: unknown): "Program" | "NGO Operations" {
+  const text = String(value ?? "").trim().toLowerCase();
+  return text === "ngo operations" || text === "ngo" || text === "operations"
+    ? "NGO Operations"
+    : "Program";
+}
+
+/**
+ * Splits a donation into the beneficiary programme part and the NGO's own
+ * running-cost share.
+ *
+ * Rules:
+ *  - `NGO Operations` receipts are 100 % core funding (no beneficiary lines).
+ *  - A percentage between 0 and 100 is applied to the gross amount; the cent is
+ *    kept on the programme side, so the two parts always add up exactly.
+ */
+export function resolveNgoShare(input: {
+  totalAmount: number;
+  adminSharePercent?: unknown;
+  purpose?: unknown;
+}): { purpose: "Program" | "NGO Operations"; percent: number; adminShare: number; program: number } {
+  const total = Number(Math.max(0, input.totalAmount || 0).toFixed(2));
+  const purpose = normalizePurpose(input.purpose);
+
+  if (purpose === "NGO Operations") {
+    return { purpose, percent: 100, adminShare: total, program: 0 };
+  }
+
+  const rawPercent = Number(input.adminSharePercent ?? 0);
+  const percent = Number.isFinite(rawPercent)
+    ? Math.min(100, Math.max(0, Number(rawPercent.toFixed(2))))
+    : 0;
+  const adminShare = Number(((total * percent) / 100).toFixed(2));
+  const program = Number((total - adminShare).toFixed(2));
+  return { purpose, percent, adminShare, program };
+}
+
+/** Money of one line that is available for beneficiaries (gross − NGO share). */
+export function netLineAmount(amount: number, adminPercent: number): number {
+  const gross = Number(Math.max(0, amount || 0).toFixed(2));
+  const percent = Number.isFinite(adminPercent) ? Math.min(100, Math.max(0, adminPercent)) : 0;
+  return Number(((gross * (100 - percent)) / 100).toFixed(2));
 }
 
 /** First day of the current month, `YYYY-MM-DD`. */
@@ -78,17 +158,90 @@ export function normalizeReceiptLines(
       fromDate,
       toDate,
       remarks: String(line.remarks || ""),
+      months: Array.isArray(line.months) ? line.months : undefined,
     };
   });
 }
 
-/** Builds the month-wise distribution schedule for one receipt. */
+/** Nearest whole month that stays inside the line's period (for added rows). */
+function clampMonthKey(monthKey: string, fromDate: string, toDate: string): string {
+  const from = monthStart(new Date(fromDate));
+  const to = monthEnd(new Date(toDate));
+  const first = from.slice(0, 7);
+  const last = to.slice(0, 7);
+  if (monthKey < first) return first;
+  if (monthKey > last) return last;
+  return monthKey;
+}
+
+/**
+ * Month-wise schedule of a single line.
+ *
+ * When the operator has typed or edited the month amounts we keep exactly what
+ * was entered (that is the point of the feature: a donation may be released
+ * unevenly, e.g. 60 % in the first month and the rest later). Otherwise the
+ * amount is split equally, with the rounding remainder on the last month — the
+ * behaviour every existing receipt already has.
+ *
+ * Explicit rows are aligned to the line total: whatever the operator typed is
+ * used as the shape of the schedule and the last month absorbs the difference,
+ * so a schedule can never disagree with the receipt line it belongs to.
+ */
+export function scheduleForLine(line: {
+  amount: number;
+  fromDate: string;
+  toDate: string;
+  months?: ReceiptMonthInput[];
+}): Array<{ monthKey: string; monthLabel: string; amount: number }> {
+  const explicit = (line.months || [])
+    .map((month) => ({
+      monthKey: String(month.monthKey || "").slice(0, 7),
+      amount: Number(month.amount || 0),
+    }))
+    .filter((month) => isValidMonthKey(month.monthKey));
+
+  if (explicit.length === 0) {
+    return splitByMonth(line.amount, line.fromDate, line.toDate);
+  }
+
+  const merged = new Map<string, number>();
+  for (const month of explicit) {
+    const monthKey = clampMonthKey(month.monthKey, line.fromDate, line.toDate);
+    const amount = Number((Number.isFinite(month.amount) ? month.amount : 0).toFixed(2));
+    merged.set(monthKey, Number(((merged.get(monthKey) ?? 0) + amount).toFixed(2)));
+  }
+
+  const total = Number(Math.max(0, line.amount || 0).toFixed(2));
+  const keys = [...merged.keys()].sort();
+  const scheduled = Number(
+    keys.reduce((sum, key) => sum + (merged.get(key) ?? 0), 0).toFixed(2)
+  );
+  const lastKey = keys[keys.length - 1];
+  merged.set(lastKey, Number(((merged.get(lastKey) ?? 0) + (total - scheduled)).toFixed(2)));
+
+  return keys.map((monthKey) => ({
+    monthKey,
+    monthLabel: monthLabelFor(monthKey),
+    amount: Number((merged.get(monthKey) ?? 0).toFixed(2)),
+  }));
+}
+
+/**
+ * Builds the month-wise distribution schedule for one receipt.
+ *
+ * Only the money that reaches beneficiaries is scheduled: when the NGO keeps a
+ * share of the donation, every line releases `amount × (100 − share)`. The cent
+ * left over by per-line rounding is pushed onto the last line so the schedule
+ * always adds up to the receipt's `programAmount` exactly.
+ */
 export function buildReceiptDistributions(input: {
   receiptId: number;
   donorId: number;
   costCenterId: number | null;
   lines: ReturnType<typeof normalizeReceiptLines>;
   lineIds: number[];
+  adminSharePercent?: number;
+  programAmount?: number;
 }) {
   const rows: Array<{
     receiptId: number;
@@ -102,10 +255,26 @@ export function buildReceiptDistributions(input: {
     disbursedAmount: string;
   }> = [];
 
+  const percent = Number.isFinite(input.adminSharePercent ?? 0)
+    ? Math.min(100, Math.max(0, Number(input.adminSharePercent)))
+    : 0;
+  const nets = input.lines.map((line) => netLineAmount(line.amount, percent));
+
+  if (percent > 0 && input.programAmount !== undefined) {
+    const target = Number(Math.max(0, input.programAmount).toFixed(2));
+    const drift = Number((target - nets.reduce((sum, net) => sum + net, 0)).toFixed(2));
+    if (drift !== 0) {
+      const lastIndex = nets.map((net) => net > 0).lastIndexOf(true);
+      if (lastIndex >= 0) nets[lastIndex] = Number((nets[lastIndex] + drift).toFixed(2));
+    }
+  }
+
   input.lines.forEach((line, index) => {
     const lineId = input.lineIds[index];
     if (!lineId) return;
-    for (const split of splitByMonth(line.amount, line.fromDate, line.toDate)) {
+    const net = nets[index] ?? line.amount;
+    if (net <= 0) return;
+    for (const split of scheduleForLine({ ...line, amount: net })) {
       rows.push({
         receiptId: input.receiptId,
         receiptLineId: lineId,
@@ -132,8 +301,34 @@ export async function rewriteReceiptLines(
     costCenterId: number | null;
     receiptDate: string;
     lines: ReceiptLineInput[];
+    purpose?: unknown;
+    adminSharePercent?: unknown;
+    /** Header amount, used when the receipt is core (NGO operations) funding. */
+    amount?: unknown;
   }
 ) {
+  const purpose = normalizePurpose(input.purpose);
+
+  // Payments already released against a month are the one thing an edit must not
+  // forget: the schedule rows are rebuilt from scratch, so the paid figures are
+  // carried over month by month.
+  const existingRows = await tx
+    .select({
+      monthKey: donationDistributions.monthKey,
+      disbursedAmount: donationDistributions.disbursedAmount,
+      amount: donationDistributions.amount,
+    })
+    .from(donationDistributions)
+    .where(eq(donationDistributions.receiptId, input.receiptId));
+
+  const paidByMonth = new Map<string, number>();
+  for (const row of existingRows) {
+    const paid = Number(row.disbursedAmount || 0);
+    if (paid > 0) {
+      paidByMonth.set(row.monthKey, Number(((paidByMonth.get(row.monthKey) ?? 0) + paid).toFixed(2)));
+    }
+  }
+
   await tx
     .delete(donationDistributions)
     .where(eq(donationDistributions.receiptId, input.receiptId));
@@ -142,27 +337,43 @@ export async function rewriteReceiptLines(
     .where(eq(donationReceiptLines.receiptId, input.receiptId));
 
   const normalized = normalizeReceiptLines(
-    input.lines,
+    purpose === "NGO Operations" ? [] : input.lines,
     input.receiptDate,
     input.costCenterId
   );
 
-  const inserted = await tx
-    .insert(donationReceiptLines)
-    .values(
-      normalized.map((line) => ({
-        receiptId: input.receiptId,
-        serialNo: line.serialNo,
-        doneeId: line.doneeId,
-        category: line.category,
-        costCenterId: line.costCenterId,
-        amount: line.amount.toFixed(2),
-        fromDate: line.fromDate,
-        toDate: line.toDate,
-        remarks: line.remarks,
-      }))
-    )
-    .returning({ id: donationReceiptLines.id });
+  const lineTotal = Number(
+    normalized.reduce((sum, line) => sum + line.amount, 0).toFixed(2)
+  );
+  const gross =
+    purpose === "NGO Operations"
+      ? Number((Number(input.amount) > 0 ? Number(input.amount) : 0).toFixed(2))
+      : lineTotal;
+  const share = resolveNgoShare({
+    totalAmount: gross,
+    adminSharePercent: input.adminSharePercent,
+    purpose,
+  });
+
+  const inserted =
+    normalized.length === 0
+      ? []
+      : await tx
+          .insert(donationReceiptLines)
+          .values(
+            normalized.map((line) => ({
+              receiptId: input.receiptId,
+              serialNo: line.serialNo,
+              doneeId: line.doneeId,
+              category: line.category,
+              costCenterId: line.costCenterId,
+              amount: line.amount.toFixed(2),
+              fromDate: line.fromDate,
+              toDate: line.toDate,
+              remarks: line.remarks,
+            }))
+          )
+          .returning({ id: donationReceiptLines.id });
 
   const distributions = buildReceiptDistributions({
     receiptId: input.receiptId,
@@ -170,32 +381,43 @@ export async function rewriteReceiptLines(
     costCenterId: input.costCenterId,
     lines: normalized,
     lineIds: inserted.map((row) => row.id),
-  });
+    adminSharePercent: share.percent,
+    programAmount: share.program,
+  }).map((row) => ({
+    ...row,
+    disbursedAmount: (paidByMonth.get(row.monthKey) ?? 0).toFixed(2),
+  }));
 
   if (distributions.length > 0) {
     await tx.insert(donationDistributions).values(distributions);
   }
 
   return {
-    totalAmount: normalized.reduce((sum, line) => sum + line.amount, 0),
+    totalAmount: gross,
+    programAmount: share.program,
+    adminShareAmount: share.adminShare,
+    adminSharePercent: share.percent,
+    purpose: share.purpose,
     lineCount: normalized.length,
   };
 }
 
-/**
- * Posts (or re-posts) the CRV/BRV voucher of a receipt.
- *
- * Never throws: returns `{ voucher: null, warning }` when the chart of accounts
- * is incomplete or the posting is rejected, so the caller can still keep the
- * receipt.
- */
 export async function postReceiptVoucher(input: ReceiptVoucherInput): Promise<{
   voucher: { id: number; voucherNo: string } | null;
   warning: string;
 }> {
   const vType = input.voucherType === "CRV" ? "CRV" : "BRV";
   const cashCode = vType === "CRV" ? "1000" : "1010";
-  const incomeCode = input.donorType === "Zakat" ? "4010" : "4000";
+  const isNgoPurpose = normalizePurpose(input.purpose) === "NGO Operations";
+  const incomeCode = isNgoPurpose
+    ? NGO_INCOME_CODE
+    : input.donorType === "Zakat"
+      ? "4010"
+      : "4000";
+
+  const gross = Number((input.totalAmount || 0).toFixed(2));
+  const adminShare = Number(Math.min(gross, Math.max(0, input.adminShareAmount || 0)).toFixed(2));
+  const program = Number((gross - adminShare).toFixed(2));
 
   const cashAcc = await findAccountByCode(cashCode);
   const incAcc = await findAccountByCode(incomeCode);
@@ -216,6 +438,55 @@ export async function postReceiptVoucher(input: ReceiptVoucherInput): Promise<{
     return { voucher: null, warning: "Receipt saved without a voucher: the total is zero." };
   }
 
+  // Money kept for running the NGO is income in its own right, so it gets its
+  // own credit line: programme donations must not look inflated in reports.
+  const overheadAcc =
+    !isNgoPurpose && adminShare > 0 && program > 0
+      ? await findAccountByCode(NGO_INCOME_CODE)
+      : null;
+  if (!isNgoPurpose && adminShare > 0 && program > 0 && !overheadAcc) {
+    return {
+      voucher: null,
+      warning: `Receipt saved, but the NGO operations income account (${NGO_INCOME_CODE}) is missing from the chart of accounts. Create it, then use “Post voucher”.`,
+    };
+  }
+
+  const incomeLines =
+    isNgoPurpose || adminShare <= 0 || !overheadAcc
+      ? [
+          {
+            accountId: incAcc.id,
+            debit: 0,
+            credit: gross,
+            narration: isNgoPurpose
+              ? `NGO operations donation from ${input.donorName}`
+              : `Donation from ${input.donorName}`,
+            partnerType: "donor",
+            partnerId: input.donorId,
+            partnerName: input.donorName,
+            costCenterId: input.costCenterId,
+          },
+        ]
+      : [
+          {
+            accountId: incAcc.id,
+            debit: 0,
+            credit: program,
+            narration: `Programme donation from ${input.donorName}`,
+            partnerType: "donor",
+            partnerId: input.donorId,
+            partnerName: input.donorName,
+            costCenterId: input.costCenterId,
+          },
+          {
+            accountId: overheadAcc.id,
+            debit: 0,
+            credit: adminShare,
+            narration: `NGO operations share ${input.receiptNo}`,
+            costCenterId: input.costCenterId,
+          },
+        ];
+
   try {
     const voucher = await createVoucher({
       voucherType: vType,
@@ -226,21 +497,12 @@ export async function postReceiptVoucher(input: ReceiptVoucherInput): Promise<{
       lines: [
         {
           accountId: cashAcc.id,
-          debit: input.totalAmount,
+          debit: gross,
           credit: 0,
           narration: `Receipt ${input.receiptNo} (${vType})`,
           costCenterId: input.costCenterId,
         },
-        {
-          accountId: incAcc.id,
-          debit: 0,
-          credit: input.totalAmount,
-          narration: `Donation from ${input.donorName}`,
-          partnerType: "donor",
-          partnerId: input.donorId,
-          partnerName: input.donorName,
-          costCenterId: input.costCenterId,
-        },
+        ...incomeLines,
       ],
     });
 

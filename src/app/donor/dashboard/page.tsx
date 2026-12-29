@@ -191,17 +191,32 @@ export default function DonorDashboardPage() {
                   <th className="px-3 py-2">Date</th>
                   <th className="px-3 py-2">Voucher Ref</th>
                   <th className="px-3 py-2">Instrument Ref</th>
+                  <th className="px-3 py-2">Purpose</th>
                   <th className="px-3 py-2">Remarks</th>
                   <th className="px-3 py-2 text-right">Amount (PKR)</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {(receipts || []).map((r: { id: number; receiptNo: string; receiptDate: string; voucherNo: string; instrumentNo: string; remarks: string; totalAmount: string }) => (
+                {(receipts || []).map((r: { id: number; receiptNo: string; receiptDate: string; voucherNo: string; instrumentNo: string; purpose?: string; adminShareAmount?: string; programAmount?: string; remarks: string; totalAmount: string }) => (
                   <tr key={r.id}>
                     <td className="px-3 py-2 font-bold text-emerald-900">{r.receiptNo}</td>
                     <td className="px-3 py-2">{r.receiptDate}</td>
                     <td className="px-3 py-2 font-mono">{r.voucherNo || "-"}</td>
                     <td className="px-3 py-2">{r.instrumentNo || "Cash"}</td>
+                    <td className="px-3 py-2">
+                      {r.purpose === "NGO Operations" ? (
+                        <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-[10px] font-bold text-amber-800">
+                          NGO operations
+                        </span>
+                      ) : (
+                        <span className="text-slate-600">
+                          Beneficiaries
+                          {Number(r.adminShareAmount || 0) > 0
+                            ? ` (NGO share PKR ${formatNum(r.adminShareAmount || 0)})`
+                            : ""}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-3 py-2 text-slate-600">{r.remarks}</td>
                     <td className="px-3 py-2 text-right font-mono font-bold">{formatNum(r.totalAmount)}</td>
                   </tr>

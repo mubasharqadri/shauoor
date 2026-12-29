@@ -13,9 +13,11 @@ import { logAudit, diffRows } from "@/lib/audit";
 import type { PostingTx } from "@/lib/posting";
 import {
   buildReceiptDistributions,
+  normalizePurpose,
   normalizeReceiptLines,
   postReceiptVoucher,
   resolveDonorsByReference,
+  resolveNgoShare,
 } from "@/lib/receipts";
 import { asc, count, eq, inArray, like, sql } from "drizzle-orm";
 import {
@@ -126,6 +128,10 @@ export async function GET(req: NextRequest) {
           voucherId: donationReceipts.voucherId,
           voucherNo: donationReceipts.voucherNo,
           totalAmount: donationReceipts.totalAmount,
+          purpose: donationReceipts.purpose,
+          adminSharePercent: donationReceipts.adminSharePercent,
+          adminShareAmount: donationReceipts.adminShareAmount,
+          programAmount: donationReceipts.programAmount,
           remarks: donationReceipts.remarks,
           status: donationReceipts.status,
           createdBy: donationReceipts.createdBy,
@@ -177,6 +183,8 @@ export async function GET(req: NextRequest) {
                 monthLabel: donationDistributions.monthLabel,
                 doneeName: donees.name,
                 amount: donationDistributions.amount,
+                disbursedAmount: donationDistributions.disbursedAmount,
+                receiptLineId: donationDistributions.receiptLineId,
               })
               .from(donationDistributions)
               .leftJoin(donees, eq(donationDistributions.doneeId, donees.id))
@@ -233,11 +241,38 @@ async function createReceipt(input: {
   instrumentDate: string;
   remarks: string;
   restrictFund: boolean;
+  purpose?: unknown;
+  /** Header amount, used when the receipt is core (NGO operations) funding. */
+  amount?: unknown;
+  adminSharePercent?: unknown;
   lines: Record<string, unknown>[];
   createdBy: string;
 }) {
   const headerNo = input.receiptNo || "";
   const vType = input.voucherType === "CRV" ? "CRV" : "BRV";
+  const purpose = normalizePurpose(input.purpose);
+
+  const normalized = normalizeReceiptLines(
+    input.lines,
+    input.receiptDate,
+    input.costCenterId
+  );
+
+  // `totalAmount` is always the gross money the donor handed over. For a
+  // programme donation it is the sum of the beneficiary lines; a core-funding
+  // receipt has no beneficiary line, so its amount comes straight from the form.
+  const lineTotal = Number(
+    normalized.reduce((sum, line) => sum + line.amount, 0).toFixed(2)
+  );
+  const gross =
+    purpose === "NGO Operations"
+      ? Number((Number(input.amount) > 0 ? Number(input.amount) : lineTotal).toFixed(2))
+      : lineTotal;
+  const share = resolveNgoShare({
+    totalAmount: gross,
+    adminSharePercent: input.adminSharePercent,
+    purpose,
+  });
 
   const { created, totalAmount } = await db.transaction(async (tx) => {
     const number = headerNo || (await generateNextReceiptNo(tx as PostingTx));
@@ -256,35 +291,36 @@ async function createReceipt(input: {
         voucherType: vType,
         voucherId: null,
         voucherNo: "",
-        totalAmount: "0.00",
+        totalAmount: gross.toFixed(2),
+        purpose: share.purpose,
+        adminSharePercent: share.percent.toFixed(2),
+        adminShareAmount: share.adminShare.toFixed(2),
+        programAmount: share.program.toFixed(2),
         remarks: input.remarks,
         status: "active",
         createdBy: input.createdBy,
       })
       .returning();
 
-    const normalized = normalizeReceiptLines(
-      input.lines,
-      input.receiptDate,
-      input.costCenterId
-    );
-
-    const insertedLines = await tx
-      .insert(donationReceiptLines)
-      .values(
-        normalized.map((line) => ({
-          receiptId: header.id,
-          serialNo: line.serialNo,
-          doneeId: line.doneeId,
-          category: line.category,
-          costCenterId: line.costCenterId,
-          amount: line.amount.toFixed(2),
-          fromDate: line.fromDate,
-          toDate: line.toDate,
-          remarks: line.remarks,
-        }))
-      )
-      .returning({ id: donationReceiptLines.id });
+    const insertedLines =
+      normalized.length === 0
+        ? []
+        : await tx
+            .insert(donationReceiptLines)
+            .values(
+              normalized.map((line) => ({
+                receiptId: header.id,
+                serialNo: line.serialNo,
+                doneeId: line.doneeId,
+                category: line.category,
+                costCenterId: line.costCenterId,
+                amount: line.amount.toFixed(2),
+                fromDate: line.fromDate,
+                toDate: line.toDate,
+                remarks: line.remarks,
+              }))
+            )
+            .returning({ id: donationReceiptLines.id });
 
     const distributions = buildReceiptDistributions({
       receiptId: header.id,
@@ -292,21 +328,15 @@ async function createReceipt(input: {
       costCenterId: input.costCenterId,
       lines: normalized,
       lineIds: insertedLines.map((row) => row.id),
+      adminSharePercent: share.percent,
+      programAmount: share.program,
     });
 
     if (distributions.length > 0) {
       await tx.insert(donationDistributions).values(distributions);
     }
 
-    const total = normalized.reduce((sum, line) => sum + line.amount, 0);
-
-    const [updatedHeader] = await tx
-      .update(donationReceipts)
-      .set({ totalAmount: total.toFixed(2) })
-      .where(eq(donationReceipts.id, header.id))
-      .returning();
-
-    return { created: updatedHeader, totalAmount: total };
+    return { created: header, totalAmount: gross };
   });
 
   const { voucher, warning } = await postReceiptVoucher({
@@ -320,6 +350,9 @@ async function createReceipt(input: {
     totalAmount,
     costCenterId: input.costCenterId,
     createdBy: input.createdBy,
+    purpose: created.purpose,
+    adminShareAmount: Number(created.adminShareAmount),
+    programAmount: Number(created.programAmount),
   });
 
   if (voucher) {
@@ -412,6 +445,9 @@ export async function POST(req: NextRequest) {
           instrumentDate: String(first.instrumentDate || ""),
           remarks: String(first.remarks || `Imported receipt ${key}`),
           restrictFund: first.restrictFund === undefined ? true : Boolean(first.restrictFund),
+          purpose: first.purpose,
+          amount: first.amount,
+          adminSharePercent: first.adminSharePercent,
           lines: group.rows.map((row) => ({
             doneeId: row.doneeId,
             category: row.category,
@@ -457,21 +493,44 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Selected donor not found." }, { status: 404 });
     }
 
+    const purpose = normalizePurpose(body.purpose);
     const inputLines = Array.isArray(body.lines) ? body.lines : [];
-    if (inputLines.length === 0) {
+
+    // A core-funding (NGO operations) receipt has no beneficiary line: the money
+    // is not released to anyone, it pays the society's own running costs.
+    if (inputLines.length === 0 && purpose !== "NGO Operations") {
       return NextResponse.json(
         { error: "Please add at least one receipt detail line." },
         { status: 400 }
       );
     }
 
-    const totalAmount = inputLines.reduce(
-      (sum: number, line: { amount: number }) => sum + Number(line.amount || 0),
-      0
-    );
+    const totalAmount =
+      purpose === "NGO Operations"
+        ? Number(body.amount || 0) ||
+          inputLines.reduce((sum: number, line: { amount: number }) => sum + Number(line.amount || 0), 0)
+        : inputLines.reduce(
+            (sum: number, line: { amount: number }) => sum + Number(line.amount || 0),
+            0
+          );
     if (totalAmount <= 0) {
       return NextResponse.json(
         { error: "Total receipt amount must be greater than zero." },
+        { status: 400 }
+      );
+    }
+
+    const share = resolveNgoShare({
+      totalAmount,
+      adminSharePercent: body.adminSharePercent,
+      purpose,
+    });
+    if (share.percent >= 100 && share.purpose === "Program") {
+      return NextResponse.json(
+        {
+          error:
+            "The NGO share cannot be 100% on a programme donation. Use purpose “NGO Operations” for core funding instead.",
+        },
         { status: 400 }
       );
     }
@@ -488,6 +547,9 @@ export async function POST(req: NextRequest) {
       instrumentDate: String(body.instrumentDate || ""),
       remarks: String(body.remarks || ""),
       restrictFund: Boolean(body.restrictFund),
+      purpose,
+      amount: body.amount,
+      adminSharePercent: body.adminSharePercent,
       lines: inputLines,
       createdBy: auth.user.fullName,
     });
