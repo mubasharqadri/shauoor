@@ -10,6 +10,13 @@ import {
 } from "@/lib/spreadsheet";
 import { buildTemplateColumns, useTableColumns } from "@/hooks/use-table-columns";
 
+/** Upload options handed to the page: the parent flag plus any extra switch. */
+export interface ImportOptions {
+  createMissingParents: boolean;
+  firstDataRow: number;
+  [flag: string]: boolean | number;
+}
+
 export default function ImportModal({
   open,
   onClose,
@@ -19,6 +26,7 @@ export default function ImportModal({
   sampleRow,
   hint,
   supportsParentCreation,
+  extraOption,
   onUpload,
 }: {
   open: boolean;
@@ -36,14 +44,26 @@ export default function ImportModal({
   hint?: string;
   /** Geography imports can create parents (province / district) missing from the file. */
   supportsParentCreation?: boolean;
+  /**
+   * One document-level switch that changes what the import does (e.g. “post the
+   * payment voucher and mark the batch paid”). Its value reaches `onUpload` as
+   * `options[extraOption.key]`.
+   */
+  extraOption?: {
+    key: string;
+    label: string;
+    description?: string;
+    defaultChecked?: boolean;
+  };
   onUpload: (
     rows: Record<string, unknown>[],
-    options: { createMissingParents: boolean; firstDataRow: number }
+    options: ImportOptions
   ) => Promise<void>;
 }) {
   const [parsedRows, setParsedRows] = useState<Record<string, unknown>[]>([]);
   const [preview, setPreview] = useState<SpreadsheetRead | null>(null);
   const [createMissingParents, setCreateMissingParents] = useState(true);
+  const [extraChecked, setExtraChecked] = useState(extraOption?.defaultChecked ?? true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const schema = useTableColumns(table);
@@ -138,6 +158,7 @@ export default function ImportModal({
       await onUpload(parsedRows, {
         createMissingParents,
         firstDataRow: preview?.firstDataRow ?? 2,
+        ...(extraOption ? { [extraOption.key]: extraChecked } : {}),
       });
       setParsedRows([]);
       setPreview(null);
@@ -231,6 +252,21 @@ export default function ImportModal({
                 <span className="font-semibold">Create missing parents automatically.</span>{" "}
                 If a province / district named in the file does not exist yet, it is created
                 first (with the spelling from the file) so the rows import cleanly.
+              </span>
+            </label>
+          )}
+
+          {extraOption && parsedRows.length > 0 && (
+            <label className="flex items-start gap-2 text-xs text-slate-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={extraChecked}
+                onChange={(event) => setExtraChecked(event.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-semibold">{extraOption.label}</span>
+                {extraOption.description ? ` ${extraOption.description}` : ""}
               </span>
             </label>
           )}

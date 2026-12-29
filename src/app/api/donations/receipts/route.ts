@@ -430,6 +430,7 @@ export async function POST(req: NextRequest) {
 
       const createdIds: number[] = [];
       const warnings: string[] = [];
+      const voucherNos: string[] = [];
 
       for (const [key, group] of groups.entries()) {
         const first = group.rows[0];
@@ -460,6 +461,7 @@ export async function POST(req: NextRequest) {
           createdBy: importAuth.user.fullName,
         });
         createdIds.push(result.row.id);
+        if (result.voucherNo) voucherNos.push(result.voucherNo);
         if (result.warning) warnings.push(`${result.row.receiptNo}: ${result.warning}`);
       }
 
@@ -469,13 +471,16 @@ export async function POST(req: NextRequest) {
         module: "receipts",
         action: "import",
         recordId: `bulk:${createdIds.length}`,
-        summary: `Imported ${createdIds.length} donation receipt(s) from CSV`,
+        summary: `Imported ${createdIds.length} donation receipt(s) from CSV & posted ${voucherNos.length} voucher(s)`,
       });
 
       return NextResponse.json(
         {
           rows: createdIds.map((id) => ({ id })),
           count: createdIds.length,
+          // Every imported receipt posts its own CRV/BRV voucher, like the form.
+          voucherNos,
+          voucherCount: voucherNos.length,
           unresolved,
           warning: warnings.join(" "),
         },

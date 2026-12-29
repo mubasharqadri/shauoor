@@ -7,7 +7,8 @@ import {
   donationReceipts,
   donees,
 } from "@/db/schema";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { createVoucher, findAccountByCode } from "@/lib/posting";
 import { resolveDonorsByReference } from "@/lib/receipts";
 
 /**
@@ -437,4 +438,137 @@ export async function syncDisbursedAmounts(receiptIds: number[]): Promise<void> 
         .where(eq(donationDistributions.id, last.id));
     }
   }
+}
+
+/**
+ * Posts the payment voucher of a disbursement batch (CPV for cash, BPV for bank)
+ * — `Dr 5000 Welfare Relief Expense`, `Cr 1000 Cash` / `1010 Bank`.
+ *
+ * Shared by the “Mark paid” action and the bank-portal CSV import, so both routes
+ * post exactly the same entry. A missing chart-of-accounts row or a zero total is
+ * returned as a readable `warning` instead of throwing: the batch is still
+ * recorded, exactly like donation receipts.
+ */
+export async function postDisbursementVoucher(
+  batch: {
+    id: number;
+    batchNo: string;
+    title: string;
+    batchDate: string;
+    voucherType: string;
+    costCenterId: number | null;
+    totalAmount: string | number;
+  },
+  options: { createdBy: string }
+): Promise<{ voucher: { id: number; voucherNo: string } | null; warning: string }> {
+  const total = Number(batch.totalAmount || 0);
+  if (total <= 0) {
+    return { voucher: null, warning: "Batch saved without a voucher: the total is zero." };
+  }
+
+  const vType = batch.voucherType === "BPV" ? "BPV" : "CPV";
+  const expAcc = await findAccountByCode("5000");
+  const cashAcc = await findAccountByCode(vType === "CPV" ? "1000" : "1010");
+
+  if (!expAcc || !cashAcc) {
+    const missing = !expAcc ? "5000 Welfare Relief Expense" : vType === "CPV" ? "1000 Cash in Hand" : "1010 Bank";
+    return {
+      voucher: null,
+      warning: `Batch saved, but the ${missing} account is missing from the chart of accounts. Create it, then mark the batch paid.`,
+    };
+  }
+
+  const lines = await db
+    .select({
+      doneeId: disbursementLines.doneeId,
+      doneeName: disbursementLines.doneeName,
+    })
+    .from(disbursementLines)
+    .where(eq(disbursementLines.batchId, batch.id))
+    .orderBy(asc(disbursementLines.id))
+    .limit(1);
+
+  try {
+    const voucher = await createVoucher({
+      voucherType: vType,
+      voucherDate: batch.batchDate,
+      narration: `Disbursement batch ${batch.batchNo}: ${batch.title}`,
+      sourceModule: "disbursements",
+      sourceId: batch.id,
+      createdBy: options.createdBy,
+      lines: [
+        {
+          accountId: expAcc.id,
+          debit: total,
+          credit: 0,
+          narration: batch.title,
+          partnerType: lines[0]?.doneeId ? "donee" : "",
+          partnerId: lines[0]?.doneeId ?? null,
+          partnerName: lines[0]?.doneeName || "",
+          costCenterId: batch.costCenterId,
+        },
+        {
+          accountId: cashAcc.id,
+          debit: 0,
+          credit: total,
+          narration: `Paid batch ${batch.batchNo}`,
+          costCenterId: batch.costCenterId,
+        },
+      ],
+    });
+    return { voucher: { id: voucher.id, voucherNo: voucher.voucherNo }, warning: "" };
+  } catch (err) {
+    return {
+      voucher: null,
+      warning: `Batch saved, but the voucher could not be posted: ${
+        err instanceof Error ? err.message : "unknown error"
+      }`,
+    };
+  }
+}
+
+/**
+ * Marks a batch paid and posts its voucher in one step — the completion of the
+ * `draft → approved → paid` workflow.
+ */
+export async function payDisbursementBatch(
+  batch: {
+    id: number;
+    batchNo: string;
+    title: string;
+    batchDate: string;
+    voucherType: string;
+    costCenterId: number | null;
+    totalAmount: string | number;
+  },
+  options: { paidBy: string }
+): Promise<{ row: typeof disbursementBatches.$inferSelect; warning: string }> {
+  const posted = await postDisbursementVoucher(batch, { createdBy: options.paidBy });
+
+  const [updated] = await db
+    .update(disbursementBatches)
+    .set({
+      status: "paid",
+      proceededBy: options.paidBy,
+      proceededAt: new Date(),
+      voucherId: posted.voucher?.id ?? null,
+      voucherNo: posted.voucher?.voucherNo || "",
+    })
+    .where(eq(disbursementBatches.id, batch.id))
+    .returning();
+
+  await syncDisbursedAmounts(await receiptIdsOfBatch(batch.id));
+
+  return { row: updated, warning: posted.warning };
+}
+
+/** Receipts touched by a batch (needed to refresh what is still open). */
+export async function receiptIdsOfBatch(batchId: number): Promise<number[]> {
+  const rows = await db
+    .select({ receiptId: disbursementLines.receiptId })
+    .from(disbursementLines)
+    .where(eq(disbursementLines.batchId, batchId));
+  return rows
+    .map((row) => Number(row.receiptId ?? 0))
+    .filter((id) => Number.isFinite(id) && id > 0);
 }
