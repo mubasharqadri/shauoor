@@ -15,6 +15,7 @@ import {
   exportPDF,
   formatNum,
   printReceiptA4,
+  reservePrintWindow,
   printThermal,
 } from "@/lib/exports";
 import { useListQuery } from "@/hooks/use-list-query";
@@ -308,6 +309,25 @@ export default function DonationReceiptsPage() {
     setVoucherWarning("");
   };
 
+  /**
+   * Opens the receipt detail dialog.
+   *
+   * The grid endpoint omits lines/distributions, so the dialog is filled from the
+   * detail endpoint right away — otherwise the beneficiary table and the print
+   * buttons would work with an empty receipt.
+   */
+  const openViewReceipt = async (r: ReceiptRow) => {
+    setViewReceipt(r);
+    if (r.lines && r.lines.length > 0 && r.distributions) return;
+    try {
+      const res = await fetch(`/api/donations/receipts/${r.id}`);
+      const json = await readJson(res);
+      if (res.ok && json.row) setViewReceipt({ ...r, ...(json.row as ReceiptRow) });
+    } catch {
+      /* keep the light row; print/export hydrate on demand */
+    }
+  };
+
   const handleEmail = async (r: ReceiptRow) => {
     const res = await fetch(`/api/donations/receipts/${r.id}/email`, { method: "POST" });
     const json = await readJson(res);
@@ -345,8 +365,32 @@ export default function DonationReceiptsPage() {
     })),
   });
 
-  const handlePrintReceipt = (r: ReceiptRow, paper: "A4" | "A5" = "A4") =>
-    printReceiptA4(receiptForPrint(r), { paper });
+  /**
+   * Prints one receipt.
+   *
+   * The list endpoint deliberately omits `lines` / `distributions` (they are
+   * heavy), so a row coming from the grid is hydrated from
+   * `/api/donations/receipts/:id` first — otherwise the printed document would
+   * show an empty beneficiary table.
+   */
+  const handlePrintReceipt = async (r: ReceiptRow, paper: "A4" | "A5" = "A4") => {
+    // Reserve the tab while the click still counts as a user gesture.
+    const target = reservePrintWindow();
+    let receipt = r;
+    if (!receipt.lines || receipt.lines.length === 0 || !receipt.distributions) {
+      try {
+        const res = await fetch(`/api/donations/receipts/${r.id}`);
+        const json = await readJson(res);
+        if (res.ok && json.row) receipt = { ...r, ...(json.row as ReceiptRow) };
+        else if (!res.ok) toast(json.error || "Could not load the receipt lines.", "error");
+      } catch {
+        target?.close();
+        toast("Could not load the receipt lines. Check the connection and try again.", "error");
+        return;
+      }
+    }
+    printReceiptA4(receiptForPrint(receipt), { paper, target });
+  };
 
   const shareMessage = (r: ReceiptRow) =>
     `Assalam-o-Alaikum ${r.donorName},\n\n` +
@@ -424,6 +468,8 @@ export default function DonationReceiptsPage() {
             filename="donation-receipts"
             table="donationReceipts"
             columns={exportCols}
+            pdfColumns={exportCols}
+            printColumns={exportCols}
             rows={rows as unknown as Record<string, unknown>[]}
             fetchRows={fetchAllRows}
           />
@@ -497,7 +543,7 @@ export default function DonationReceiptsPage() {
                       <td className="px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1">
                           <button
-                            onClick={() => setViewReceipt(r)}
+                            onClick={() => void openViewReceipt(r)}
                             title="View receipt & monthly distribution"
                             className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100"
                           >
@@ -939,7 +985,7 @@ export default function DonationReceiptsPage() {
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex items-center rounded-lg border border-slate-200 overflow-hidden">
                   <button
-                    onClick={() => viewPrevious && setViewReceipt(viewPrevious)}
+                    onClick={() => viewPrevious && void openViewReceipt(viewPrevious)}
                     disabled={!viewPrevious}
                     title="Previous receipt"
                     className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -950,7 +996,7 @@ export default function DonationReceiptsPage() {
                     {viewIndex >= 0 ? `${viewIndex + 1} / ${rows.length}` : "-"}
                   </span>
                   <button
-                    onClick={() => viewNext && setViewReceipt(viewNext)}
+                    onClick={() => viewNext && void openViewReceipt(viewNext)}
                     disabled={!viewNext}
                     title="Next receipt"
                     className="px-2 py-1.5 text-slate-600 hover:bg-slate-100 disabled:opacity-40"
@@ -1001,7 +1047,7 @@ export default function DonationReceiptsPage() {
                         { key: "period", label: "Period" },
                         { key: "amount", label: "Amount" },
                       ],
-                      viewReceipt.lines.map((line) => ({
+                      (viewReceipt.lines ?? []).map((line) => ({
                         donee: line.doneeName || "General Welfare",
                         category: line.category,
                         period: `${line.fromDate} → ${line.toDate}`,
@@ -1053,7 +1099,7 @@ export default function DonationReceiptsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {viewReceipt.lines.map((l) => (
+                    {(viewReceipt.lines ?? []).map((l) => (
                       <tr key={l.id}>
                         <td className="px-3 py-2">{l.doneeName || "General Welfare"}</td>
                         <td className="px-3 py-2">{l.category}</td>

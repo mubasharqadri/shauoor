@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import ErpShell from "./ErpShell";
 import ExportButtons from "./ExportButtons";
@@ -16,13 +16,16 @@ import {
   personFieldValue,
   fkLabelKey,
   type ExportColumn,
+  type PersonPrintEntry,
 } from "@/lib/exports";
 import { useListQuery } from "@/hooks/use-list-query";
 import {
   Plus,
+  Pencil,
+  ChevronLeft,
+  ChevronRight,
   Search,
   Eye,
-  Pencil,
   Trash2,
   History,
   Printer,
@@ -270,6 +273,28 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
         })
     : [];
 
+  // The print window's toolbar can ask us to open a record in the edit form.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; id?: unknown } | null;
+      if (!data || data.type !== "shauoor:print-edit") return;
+      const id = Number(data.id);
+      if (!Number.isFinite(id)) return;
+      const row =
+        rows.find((item) => Number(item.id) === id) ??
+        (savedRecord && Number(savedRecord.id) === id ? savedRecord : null);
+      if (!row) return;
+      setEditingId(id);
+      setDupWarning("");
+      setFormData({ ...row });
+      setSavedRecord(row);
+      setViewRow(null);
+      setModalOpen(true);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [rows, savedRecord]);
+
   const handleSuggestMembership = async (fieldKey: string) => {
     if (!config.membershipSuggestUrl) return;
     const res = await fetch(config.membershipSuggestUrl);
@@ -317,15 +342,29 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
 
   const handlePrintPerson = (row: Record<string, unknown>) => {
     if (!config.personPrintKind) return;
+    const index = rows.findIndex((item) => Number(item.id) === Number(row.id));
+    const entries: PersonPrintEntry[] = [];
+    if (index > 0) {
+      entries.push({ record: rows[index - 1], position: `${index} of ${rows.length}` });
+    }
+    entries.push({
+      record: row,
+      position: index >= 0 ? `${index + 1} of ${rows.length}` : "1 of 1",
+    });
+    if (index >= 0 && index < rows.length - 1) {
+      entries.push({ record: rows[index + 1], position: `${index + 2} of ${rows.length}` });
+    }
+
     printPersonForm(
       config.personPrintKind,
-      row,
+      entries,
       config.sections.map((s) => ({
         title: s.title,
         fields: s.fields
           .filter((f) => f.type !== "photo" && f.type !== "password")
           .map((f) => ({ label: f.label, key: f.key })),
-      }))
+      })),
+      { editable: true, startIndex: index > 0 ? 1 : 0 }
     );
   };
 
@@ -706,6 +745,8 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
             filename={config.title.toLowerCase().replace(/\s+/g, "-")}
             table={config.tableKey}
             columns={exportCols}
+            pdfColumns={exportCols}
+            printColumns={exportCols}
             rows={rows}
             fetchRows={fetchAllRows}
           />
@@ -946,7 +987,55 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
               <h3 className="text-base font-bold text-slate-900">
                 {config.title} Details #{String(viewRow.id)}
               </h3>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(() => {
+                  const viewIndex = rows.findIndex(
+                    (row) => Number(row.id) === Number(viewRow.id)
+                  );
+                  const prev = viewIndex > 0 ? rows[viewIndex - 1] : null;
+                  const next =
+                    viewIndex >= 0 && viewIndex < rows.length - 1 ? rows[viewIndex + 1] : null;
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        disabled={!prev}
+                        onClick={() => prev && setViewRow(prev)}
+                        title="Previous record"
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" /> Previous
+                      </button>
+                      <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                        {viewIndex >= 0 ? `${viewIndex + 1} of ${rows.length}` : "—"}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={!next}
+                        onClick={() => next && setViewRow(next)}
+                        title="Next record"
+                        className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+                      >
+                        Next <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = viewRow;
+                          setViewRow(null);
+                          setEditingId(Number(target.id));
+                          setDupWarning("");
+                          setFormData({ ...target });
+                          setSavedRecord(null);
+                          setModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-white text-emerald-800 text-xs font-semibold hover:bg-emerald-50"
+                      >
+                        <Pencil className="w-3.5 h-3.5" /> Edit
+                      </button>
+                    </>
+                  );
+                })()}
                 {config.personPrintKind && (
                   <button
                     onClick={() => handlePrintPerson(viewRow)}

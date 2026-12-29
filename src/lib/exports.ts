@@ -202,6 +202,10 @@ function resolveOrientation(
   return columns.length > 6 ? "landscape" : "portrait";
 }
 
+/**
+ * PDF export with the same ink-light styling as the printed reports: pale header
+ * wash, hairline grid, grey text — so long lists stay readable and cheap to print.
+ */
 export function exportPDF(
   title: string,
   columns: ExportColumn[],
@@ -213,34 +217,56 @@ export function exportPDF(
     unit: "mm",
     format: "a4",
   });
-  doc.setFillColor(6, 95, 70);
-  doc.rect(0, 0, doc.internal.pageSize.getWidth(), 20, "F");
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(13);
-  doc.text("Shauoor Welfare Society", 14, 9);
-  doc.setFontSize(9);
-  doc.text(title, 14, 15);
-  doc.text(
-    `Generated: ${new Date().toLocaleDateString()}`,
-    doc.internal.pageSize.getWidth() - 50,
-    15
-  );
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  // Soft masthead: pale band + a single hairline rule instead of a dark fill.
+  doc.setFillColor(248, 250, 252);
+  doc.rect(0, 0, pageWidth, 18, "F");
+  doc.setDrawColor(15, 118, 110);
+  doc.setLineWidth(0.5);
+  doc.line(0, 18, pageWidth, 18);
+
+  doc.setTextColor(15, 118, 110);
+  doc.setFontSize(12);
+  doc.text("Shauoor Welfare Society", 14, 8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.setFontSize(8.5);
+  doc.text(title, 14, 14);
+  doc.text(`${rows.length} record(s) · ${new Date().toLocaleDateString()}`, pageWidth - 14, 14, {
+    align: "right",
+  });
 
   autoTable(doc, {
-    startY: 25,
+    startY: 23,
     head: [columns.map((column) => column.label)],
     body: rows.map((row) => columns.map((column) => cellToText(row[column.key]))),
-    styles: { fontSize: 8, cellPadding: 2.5 },
-    headStyles: { fillColor: [6, 95, 70], textColor: 255 },
-    alternateRowStyles: { fillColor: [248, 250, 252] },
+    theme: "grid",
+    styles: {
+      fontSize: 7.6,
+      cellPadding: 1.7,
+      lineColor: [203, 213, 225],
+      lineWidth: 0.1,
+      textColor: [31, 41, 55],
+      overflow: "linebreak",
+    },
+    headStyles: {
+      fillColor: [241, 245, 249],
+      textColor: [30, 41, 59],
+      fontStyle: "bold",
+      lineColor: [203, 213, 225],
+      lineWidth: 0.1,
+    },
+    alternateRowStyles: { fillColor: [251, 252, 253] },
+    margin: { left: 12, right: 12 },
     didDrawPage: (data) => {
       const pageCount = doc.getNumberOfPages();
-      doc.setFontSize(8);
+      doc.setFontSize(7.5);
       doc.setTextColor(100);
       doc.text(
         `Page ${data.pageNumber} of ${pageCount}`,
-        doc.internal.pageSize.getWidth() - 32,
-        doc.internal.pageSize.getHeight() - 8
+        pageWidth - 12,
+        doc.internal.pageSize.getHeight() - 6,
+        { align: "right" }
       );
     },
   });
@@ -252,56 +278,161 @@ export function exportPDF(
 /* Print helpers                                                              */
 /* -------------------------------------------------------------------------- */
 
-function openPrintWindow(html: string, pageCss: string, extraCss = ""): void {
-  const w = window.open("", "_blank", "width=1024,height=768");
+/**
+ * Shared look for every printed document.
+ *
+ * Deliberately **ink-light**: text is dark grey rather than solid black, table
+ * headers are a pale grey wash instead of a filled brand band, and every cell is
+ * separated by a hairline grid so rows/columns stay readable in mono laser
+ * printers without flooding the page with toner.
+ */
+const PRINT_THEME_CSS = `
+  * { box-sizing: border-box; font-family: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif; }
+  body { margin: 0; padding: 16px 18px 24px; color: #1f2937; font-size: 11.5px; line-height: 1.45; background: #fff; }
+
+  /* Screen-only action bar (never printed). */
+  .toolbar { position: sticky; top: 0; z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+             padding: 7px 10px; margin: -16px -18px 14px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; }
+  .toolbar .spacer { flex: 1; }
+  .toolbar button { font: inherit; font-size: 11px; font-weight: 600; color: #0f766e; background: #fff;
+                    border: 1px solid #cbd5e1; border-radius: 6px; padding: 4px 9px; cursor: pointer; }
+  .toolbar button:hover:not(:disabled) { background: #f0fdfa; border-color: #99f6e4; }
+  .toolbar button:disabled { opacity: .45; cursor: not-allowed; }
+  .toolbar button.primary { background: #0f766e; border-color: #0f766e; color: #fff; }
+  .toolbar .pos { font-size: 10.5px; font-weight: 700; color: #475569; padding: 0 4px; font-variant-numeric: tabular-nums; }
+
+  /* Document head */
+  .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 18px;
+            border-bottom: 1.5px solid #0f766e; padding-bottom: 8px; margin-bottom: 12px; }
+  .brand { font-size: 16px; font-weight: 700; color: #0f766e; letter-spacing: .2px; }
+  .branch { font-size: 9.5px; color: #64748b; text-transform: uppercase; letter-spacing: .09em; margin-top: 1px; }
+  .sub { font-size: 10.5px; color: #475569; }
+  .doc-title { font-size: 13px; font-weight: 700; color: #334155; margin-top: 4px; }
+  .doc-no { font-size: 13px; font-weight: 700; color: #1f2937; text-align: right; }
+  .badge { display: inline-block; padding: 1px 8px; border: 1px solid #cbd5e1; border-radius: 999px;
+           font-size: 9.5px; font-weight: 600; color: #334155; background: #f8fafc; text-transform: uppercase; letter-spacing: .05em; }
+
+  /* Tables: hairline grid, pale header wash, zebra body */
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+  thead th { background: #f1f5f9; color: #1e293b; font-size: 10px; font-weight: 700; text-transform: uppercase;
+             letter-spacing: .05em; padding: 5px 7px; border: 1px solid #cbd5e1; text-align: left; vertical-align: middle; }
+  tbody td { padding: 4.5px 7px; border: 1px solid #dde6ee; font-size: 11px; vertical-align: top; color: #1f2937; }
+  tbody tr:nth-child(even) td { background: #fbfcfd; }
+  tfoot td { border: 1px solid #cbd5e1; background: #f8fafc; font-weight: 700; padding: 5px 7px; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.center, th.center { text-align: center; }
+  td.mono { font-family: ui-monospace, "SFMono-Regular", Menlo, monospace; font-size: 10.5px; }
+
+  /* Section cards + key/value grid */
+  .box { border: 1px solid #e2e8f0; border-radius: 6px; padding: 7px 9px; margin-bottom: 10px; overflow: hidden; }
+  .box > .box-title { margin: -7px -9px 6px; padding: 5px 9px; background: #f8fafc; border-bottom: 1px solid #e8eef4;
+                      font-size: 10px; font-weight: 700; color: #0f766e; text-transform: uppercase; letter-spacing: .07em; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .box > .grid { margin: 0 -9px -7px; }
+  .kv { display: flex; gap: 6px; padding: 4px 9px; border-bottom: 1px solid #eef2f6; font-size: 11px; }
+  .kv:nth-child(even) { border-left: 1px solid #eef2f6; }
+  .k { min-width: 108px; color: #475569; font-weight: 600; }
+  .kv > span:last-child { flex: 1; color: #111827; word-break: break-word; }
+  .kv.wide { grid-column: 1 / -1; }
+
+  /* Amount in words strip */
+  .amount-words { border: 1px dashed #cbd5e1; border-radius: 6px; background: #fcfdfe;
+                  padding: 6px 9px; font-size: 10.5px; margin: 8px 0; }
+  .amount-words b { color: #1f2937; }
+
+  /* Highlights & totals */
+  .totals { display: flex; justify-content: flex-end; margin-top: 8px; }
+  .totals td, .totals th { border: 1px solid #cbd5e1; padding: 5px 9px; }
+  .grand { background: #f8fafc; font-weight: 700; }
+  .note { font-size: 9.5px; color: #64748b; margin-top: 8px; }
+  .stamp { border: 1px dashed #cbd5e1; border-radius: 6px; padding: 4px 8px; font-size: 9.5px; color: #475569; }
+
+  /* Photo */
+  .photo { width: 74px; height: 88px; object-fit: cover; border: 1px solid #cbd5e1; border-radius: 4px; }
+  .photo-empty { width: 74px; height: 88px; border: 1px dashed #cbd5e1; border-radius: 4px;
+                 display: flex; align-items: center; justify-content: center; font-size: 9px; color: #94a3b8; }
+
+  /* Signatures */
+  .sigs { display: flex; gap: 22px; margin-top: 26px; }
+  .sig { flex: 1; border-top: 1px solid #94a3b8; padding-top: 4px; text-align: center; font-size: 9px; color: #475569; }
+
+  /* Person sheets (one per printed record) */
+  .sheet { display: none; }
+  .sheet.active { display: block; }
+  .sheet + .sheet.active { break-before: page; }
+
+  @media print {
+    body { padding: 0; }
+    .no-print { display: none !important; }
+    thead { display: table-header-group; }
+    tfoot { display: table-row-group; }
+    tr, .box, .kv { break-inside: avoid; }
+  }
+`;
+
+/**
+ * Opens the (still empty) print tab while the click is still a user gesture.
+ *
+ * WHY: browsers treat `window.open` after an `await` as a pop-up and block it.
+ * Callers that must load data first reserve the tab here, then hand it to the
+ * printer through `options.target`.
+ */
+export function reservePrintWindow(): Window | null {
+  try {
+    return window.open("", "_blank", "width=1024,height=768");
+  } catch {
+    return null;
+  }
+}
+
+function openPrintWindow(
+  html: string,
+  pageCss: string,
+  extraCss = "",
+  options: { script?: string; autoPrint?: boolean; target?: Window | null } = {}
+): void {
+  const w = options.target ?? window.open("", "_blank", "width=1024,height=768");
   if (!w) return;
+  const autoPrint = options.autoPrint !== false;
+  const trigger = autoPrint
+    ? 'window.addEventListener("load", () => setTimeout(() => window.print(), 300));'
+    : "";
   w.document.write(`<!DOCTYPE html>
   <html>
     <head>
       <title>Print — Shauoor Welfare Society</title>
       <style>
         @page { ${pageCss} }
-        * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
-        body { margin: 0; padding: 16px; color: #0f172a; font-size: 12px; }
-        .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #065f46; padding-bottom: 10px; margin-bottom: 14px; }
-        .brand { font-size: 18px; font-weight: 700; color: #065f46; }
-        .sub { font-size: 11px; color: #475569; }
-        table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-        th { background: #065f46; color: #fff; text-align: left; padding: 6px 8px; font-size: 11px; }
-        td { border-bottom: 1px solid #e2e8f0; padding: 6px 8px; font-size: 11px; vertical-align: top; }
-        tr:nth-child(even) td { background: #f8fafc; }
-        .num { text-align: right; font-variant-numeric: tabular-nums; }
-        .sigs { display: flex; justify-content: space-between; margin-top: 40px; gap: 24px; }
-        .sig { flex: 1; border-top: 1px solid #334155; padding-top: 4px; text-align: center; font-size: 10px; color: #475569; }
-        .box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px; margin-bottom: 12px; }
-        .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px 16px; }
-        .kv { display: flex; gap: 6px; font-size: 11px; }
-        .k { font-weight: 600; color: #334155; min-width: 120px; }
-        @media print { body { padding: 0; } }
+        ${PRINT_THEME_CSS}
         ${extraCss}
       </style>
     </head>
     <body>${html}</body>
-    <script>window.onload = () => { setTimeout(() => { window.print(); }, 250); };</script>
+    <script>
+      ${trigger}
+      ${options.script ?? ""}
+    </script>
   </html>`);
   w.document.close();
 }
 
 /** Page CSS + compact overrides for the smaller A5 leaflet size. */
 const PAPER_A5_CSS = `
-  body { padding: 8px; font-size: 9px; }
+  body { padding: 4px; font-size: 9px; }
   .header { padding-bottom: 5px; margin-bottom: 7px; border-bottom-width: 1px; }
   .brand { font-size: 13px; }
-  .sub { font-size: 8px; }
+  .branch, .sub { font-size: 8px; }
+  .doc-title { font-size: 10.5px; }
   table { margin-top: 4px; }
-  th { padding: 3px 4px; font-size: 8.5px; }
-  td { padding: 3px 4px; font-size: 8.5px; }
-  .box { padding: 6px 7px; margin-bottom: 6px; }
-  .grid { gap: 4px 10px; }
-  .kv { font-size: 8.5px; }
-  .k { min-width: 86px; }
-  .sigs { margin-top: 18px; gap: 14px; }
-  .sig { font-size: 8px; padding-top: 2px; }
+  thead th { padding: 3px 4px; font-size: 8px; }
+  tbody td, tfoot td { padding: 3px 4px; font-size: 8.5px; }
+  .box { margin-bottom: 6px; }
+  .box > .box-title { padding: 3px 6px; font-size: 8.5px; }
+  .kv { font-size: 8.5px; padding: 3px 6px; }
+  .k { min-width: 76px; }
+  .sigs { margin-top: 16px; gap: 12px; }
+  .sig { font-size: 7.5px; padding-top: 2px; }
+  .photo, .photo-empty { width: 54px; height: 64px; }
 `;
 
 export type PrintPaper = "A4" | "A5";
@@ -312,6 +443,10 @@ function pageCssFor(paper: PrintPaper, orientation: "portrait" | "landscape"): s
     : `size: A4 ${orientation}; margin: 12mm;`;
 }
 
+/**
+ * Plain A4/A5 list print — header, record count, hairline grid table.
+ * Colours stay pale so a long register does not drain the toner cartridge.
+ */
 export function printA4(
   title: string,
   columns: ExportColumn[],
@@ -334,15 +469,25 @@ export function printA4(
     <div class="header">
       <div>
         <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">${escapeHtml(title)}</div>
+        <div class="branch">NGO ERP · Register Print</div>
+        <div class="doc-title">${escapeHtml(title)}</div>
       </div>
-      <div class="sub">Printed: ${escapeHtml(new Date().toLocaleString())}</div>
+      <div class="doc-no">
+        <span class="badge">${rows.length} record(s)</span>
+        <div class="sub">Printed: ${escapeHtml(new Date().toLocaleString())}</div>
+      </div>
     </div>
-    <table><thead><tr>${th}</tr></thead><tbody>${trs}</tbody></table>
+    <table>
+      <thead><tr>${th}</tr></thead>
+      <tbody>${trs || `<tr><td class="center" colspan="${columns.length}">No records</td></tr>`}</tbody>
+    </table>
+    <div class="note">Generated by Shauoor Welfare Society ERP · ${escapeHtml(
+      orientation ? `A4 ${orientation}` : "auto orientation"
+    )} · columns: ${columns.length}</div>
   `;
   openPrintWindow(
     html,
-    `size: A4 ${resolveOrientation(columns, orientation)}; margin: 12mm;`
+    `size: A4 ${resolveOrientation(columns, orientation)}; margin: 10mm;`
   );
 }
 
@@ -423,12 +568,14 @@ export function printReport(options: PrintReportOptions): void {
     <div class="header">
       <div>
         <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">${escapeHtml(options.title)}</div>
+        <div class="branch">NGO ERP · Report</div>
+        <div class="doc-title">${escapeHtml(options.title)}</div>
         ${options.subtitle ? `<div class="sub">${escapeHtml(options.subtitle)}</div>` : ""}
       </div>
-      <div class="sub">
-        Printed: ${escapeHtml(new Date().toLocaleString())}<br />
-        Paper: ${paper} ${orientation}
+      <div class="doc-no">
+        <span class="badge">${options.rows.length} record(s)</span>
+        <div class="sub">Printed: ${escapeHtml(new Date().toLocaleString())}</div>
+        <div class="sub">Paper: ${paper} ${orientation}</div>
       </div>
     </div>
     ${meta}
@@ -445,9 +592,7 @@ export function printReport(options: PrintReportOptions): void {
     html,
     pageCssFor(paper, orientation),
     `${paper === "A5" ? PAPER_A5_CSS : ""}
-     .center { text-align: center; }
-     tfoot .total-row td { border-top: 2px solid #065f46; background: #ecfdf5; font-size: 11px; }
-     .note { font-size: 10px; color: #475569; margin-top: 10px; }
+     tfoot .total-row td { background: #f1f5f9; border-top: 1.5px solid #94a3b8; font-size: 11px; }
     `
   );
 }
@@ -540,50 +685,172 @@ export function personFieldValue(
   return /^\d+$/.test(value) ? "" : value;
 }
 
+/** Fields that read badly in a half-width cell (addresses, free text). */
+const WIDE_PERSON_FIELDS = /address|remarks|history|note|reason|description/i;
+
+/** One printable record, plus the "n of m" label shown in the toolbar. */
+export interface PersonPrintEntry {
+  record: Record<string, unknown>;
+  position?: string;
+}
+
+/**
+ * Registration form for a donor or donee.
+ *
+ * Layout: branded head with photo + registration number, one card per form
+ * section (hairline grid, ink-light labels), amount-free two-column key/value
+ * pairs and a four-way signature strip.
+ *
+ * The print window is interactive: when several records are supplied (the
+ * current one plus its neighbours) a screen-only toolbar offers
+ * Previous / Next navigation inside the same window, an **Edit** button that
+ * asks the ERP to open that record in its edit form, and Print / Close.
+ */
 export function printPersonForm(
   kind: "Donor" | "Donee",
-  person: Record<string, unknown>,
-  sections: Array<{ title: string; fields: Array<{ label: string; key: string }> }>
+  target: PersonPrintEntry[] | Record<string, unknown>,
+  sections: Array<{ title: string; fields: Array<{ label: string; key: string }> }>,
+  options: { editable?: boolean; paper?: PrintPaper; startIndex?: number } = {}
 ): void {
-  const secHtml = sections
-    .map((sec) => {
-      const items = sec.fields
-        .map(
-          (field) =>
-            `<div class="kv"><span class="k">${escapeHtml(field.label)}:</span><span>${escapeHtml(
-              personFieldValue(person, field.key) || "-"
-            )}</span></div>`
-        )
-        .join("");
-      return `<div class="box"><div style="font-weight:700;color:#065f46;margin-bottom:6px;font-size:12px;">${escapeHtml(
-        sec.title
-      )}</div><div class="grid">${items}</div></div>`;
-    })
-    .join("");
+  const entries: PersonPrintEntry[] = Array.isArray(target)
+    ? target
+    : [{ record: target }];
+  if (entries.length === 0) return;
 
-  const picture = person.pictureUrl
-    ? `<img src="${escapeHtml(String(person.pictureUrl))}" style="width:76px;height:86px;object-fit:cover;border:1px solid #cbd5e1;border-radius:4px;" />`
-    : `<div style="width:76px;height:86px;border:1px dashed #94a3b8;display:flex;align-items:center;justify-content:center;font-size:10px;color:#64748b;">Photo</div>`;
+  const startIndex = Math.max(0, Math.min(entries.length - 1, options.startIndex ?? 0));
 
-  const html = `
-    <div class="header">
-      <div>
-        <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">${escapeHtml(kind)} Registration Form — Reg No: ${escapeHtml(
-          cellToText(person.membershipNo || person.registeredNo || person.id)
-        )}</div>
+  const paper: PrintPaper = options.paper === "A5" ? "A5" : "A4";
+
+  const sheetFor = (entry: PersonPrintEntry, index: number) => {
+    const person = entry.record;
+    const registrationNo = cellToText(
+      person.membershipNo || person.registeredNo || person.id
+    );
+
+    const cards = sections
+      .map((sec) => {
+        const items = sec.fields
+          .map((field) => {
+            const value = personFieldValue(person, field.key) || "—";
+            const wide = WIDE_PERSON_FIELDS.test(field.key) || field.label.length > 26;
+            return `<div class="kv${wide ? " wide" : ""}"><span class="k">${escapeHtml(
+              field.label
+            )}</span><span>${escapeHtml(value)}</span></div>`;
+          })
+          .join("");
+        if (!items) return "";
+        return `<div class="box"><div class="box-title">${escapeHtml(
+          sec.title
+        )}</div><div class="grid">${items}</div></div>`;
+      })
+      .join("");
+
+    const picture = person.pictureUrl
+      ? `<img class="photo" src="${escapeHtml(String(person.pictureUrl))}" alt="" />`
+      : `<div class="photo-empty">PHOTO</div>`;
+
+    return `<section class="sheet${index === startIndex ? " active" : ""}"
+        data-record-id="${escapeHtml(cellToText(person.id))}"
+        data-position="${escapeHtml(entry.position ?? `${index + 1} of ${entries.length}`)}">
+      <div class="header">
+        <div>
+          <div class="brand">Shauoor Welfare Society</div>
+          <div class="branch">NGO ERP · Donations &amp; Welfare</div>
+          <div class="doc-title">${escapeHtml(kind)} Registration &amp; Verification Form</div>
+          <div class="sub">Reg No: <b>${escapeHtml(registrationNo)}</b> · Status: ${escapeHtml(
+            cellToText(person.status) || (person.portalActive ? "Active" : "—")
+          )}</div>
+        </div>
+        <div style="display:flex;align-items:flex-start;gap:10px;text-align:right;">
+          <div>
+            <span class="badge">${escapeHtml(kind)}</span>
+            <div class="sub">Printed: ${escapeHtml(
+              new Date().toLocaleDateString()
+            )}</div>
+            <div class="sub">Form ID: ${escapeHtml(cellToText(person.id))}</div>
+          </div>
+          ${picture}
+        </div>
       </div>
-      ${picture}
-    </div>
-    ${secHtml}
-    <div class="sigs">
-      <div class="sig">Applicant / ${escapeHtml(kind)} Signature</div>
-      <div class="sig">Field Coordinator</div>
-      <div class="sig">Verification Officer</div>
-      <div class="sig">Authorized Signatory</div>
-    </div>
-  `;
-  openPrintWindow(html, "size: A4 portrait; margin: 12mm;");
+      ${cards}
+      <div class="note">
+        This form is generated from the Shauoor Welfare Society ERP. Please verify the CNIC, address and
+        beneficiary details before signing; corrections must be recorded in the system.
+      </div>
+      <div class="sigs">
+        <div class="sig">Applicant / ${escapeHtml(kind)} Signature</div>
+        <div class="sig">Field Coordinator</div>
+        <div class="sig">Verification Officer</div>
+        <div class="sig">Authorized Signatory</div>
+      </div>
+    </section>`;
+  };
+
+  const sheets = entries.map(sheetFor).join("");
+
+  const multi = entries.length > 1;
+  const toolbar = `<div class="toolbar no-print">
+      <button type="button" data-nav="prev"${multi ? "" : " disabled"}>◀ Previous</button>
+      <span class="pos" id="print-pos">${escapeHtml(
+        entries[startIndex].position ?? `${startIndex + 1} of ${entries.length}`
+      )}</span>
+      <button type="button" data-nav="next"${multi ? "" : " disabled"}>Next ▶</button>
+      <span class="spacer"></span>
+      ${
+        options.editable
+          ? '<button type="button" id="print-edit">✎ Edit this record</button>'
+          : ""
+      }
+      <button type="button" class="primary" id="print-now">🖨 Print</button>
+      <button type="button" id="print-close">Close</button>
+    </div>`;
+
+  const script = `
+    (function () {
+      var sheets = Array.prototype.slice.call(document.querySelectorAll(".sheet"));
+      var current = ${startIndex};
+      function show(next) {
+        if (!sheets.length) return;
+        current = Math.max(0, Math.min(sheets.length - 1, next));
+        sheets.forEach(function (sheet, index) {
+          sheet.classList.toggle("active", index === current);
+        });
+        document.querySelectorAll("[data-nav]").forEach(function (button) {
+          var dir = button.getAttribute("data-nav");
+          button.disabled = (dir === "prev" && current === 0) || (dir === "next" && current === sheets.length - 1);
+        });
+        var pos = document.getElementById("print-pos");
+        if (pos) pos.textContent = sheets[current].getAttribute("data-position") || "";
+        window.scrollTo(0, 0);
+      }
+      document.querySelectorAll("[data-nav]").forEach(function (button) {
+        button.addEventListener("click", function () {
+          var dir = button.getAttribute("data-nav");
+          show(dir === "prev" ? current - 1 : current + 1);
+        });
+      });
+      var edit = document.getElementById("print-edit");
+      if (edit) {
+        edit.addEventListener("click", function () {
+          var sheet = sheets[current];
+          if (!sheet) return;
+          var id = Number(sheet.getAttribute("data-record-id"));
+          if (window.opener && id) {
+            window.opener.postMessage({ type: "shauoor:print-edit", id: id }, "*");
+          }
+        });
+      }
+      var printBtn = document.getElementById("print-now");
+      if (printBtn) printBtn.addEventListener("click", function () { window.print(); });
+      var closeBtn = document.getElementById("print-close");
+      if (closeBtn) closeBtn.addEventListener("click", function () { window.close(); });
+      show(${startIndex});
+    })();`;
+
+  openPrintWindow(toolbar + sheets, pageCssFor(paper, "portrait"), paper === "A5" ? PAPER_A5_CSS : "", {
+    autoPrint: false,
+    script,
+  });
 }
 
 export function printVoucherA4(voucher: {
@@ -630,15 +897,17 @@ export function printVoucherA4(voucher: {
     <div class="header">
       <div>
         <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">Double-Entry Accounting Voucher (${escapeHtml(
+        <div class="branch">NGO ERP · Accounting</div>
+        <div class="doc-title">Double-Entry Accounting Voucher (${escapeHtml(
           voucher.voucherType
         )})</div>
       </div>
-      <div style="text-align:right;">
-        <div style="font-weight:700;font-size:14px;">${escapeHtml(voucher.voucherNo)}</div>
-        <div class="sub">Date: ${escapeHtml(voucher.voucherDate)} · Status: ${escapeHtml(
+      <div class="doc-no">
+        <div>${escapeHtml(voucher.voucherNo)}</div>
+        <div class="sub">Date: ${escapeHtml(voucher.voucherDate)}</div>
+        <div class="sub">Status: <span class="badge">${escapeHtml(
           voucher.status.toUpperCase()
-        )}</div>
+        )}</span></div>
       </div>
     </div>
     <div class="box">
@@ -653,7 +922,7 @@ export function printVoucherA4(voucher: {
       <thead><tr><th>#</th><th>Account</th><th>Description & Cost Center</th><th class="num">Debit (PKR)</th><th class="num">Credit (PKR)</th></tr></thead>
       <tbody>
         ${rows}
-        <tr style="font-weight:700;background:#f1f5f9;">
+        <tr style="font-weight:700;background:#f1f5f9;border-top:1.5px solid #94a3b8;">
           <td colspan="3" style="text-align:right;">TOTAL</td>
           <td class="num">${formatNum(voucher.totalDebit)}</td>
           <td class="num">${formatNum(voucher.totalCredit)}</td>
@@ -673,6 +942,13 @@ export function printVoucherA4(voucher: {
   );
 }
 
+/**
+ * Official A4/A5 donation receipt.
+ *
+ * Ink-light layout: pale head rule, hairline grid, amount in words, month-wise
+ * distribution and a three-way signature strip. Renders as a preview with a
+ * print/close toolbar so the operator can check it before sending to the printer.
+ */
 export function printReceiptA4(receipt: {
   receiptNo: string;
   receiptDate: string;
@@ -698,21 +974,27 @@ export function printReceiptA4(receipt: {
     doneeName?: string;
     amount: number;
   }>;
-}, options: { paper?: PrintPaper } = {}): void {
+}, options: { paper?: PrintPaper; target?: Window | null } = {}): void {
   const paper: PrintPaper = options.paper === "A5" ? "A5" : "A4";
-  const lineRows = receipt.lines
-    .map(
-      (line, index) => `<tr>
-      <td>${index + 1}</td>
-      <td>${escapeHtml(line.doneeName || "General Welfare")}</td>
-      <td>${escapeHtml(line.category || "-")}</td>
-      <td>${escapeHtml(line.fromDate)} → ${escapeHtml(line.toDate)}</td>
-      <td class="num">${formatNum(line.amount)}</td>
-    </tr>`
-    )
-    .join("");
+  const lines = receipt.lines ?? [];
+  const distributions = receipt.distributions ?? [];
 
-  const distRows = receipt.distributions
+  const lineRows = lines.length
+    ? lines
+        .map(
+          (line, index) => `<tr>
+        <td class="center">${index + 1}</td>
+        <td>${escapeHtml(line.doneeName || "General Welfare")}</td>
+        <td>${escapeHtml(line.category || "—")}</td>
+        <td>${escapeHtml(line.fromDate || "—")} → ${escapeHtml(line.toDate || "—")}</td>
+        <td>${escapeHtml(line.remarks || "")}</td>
+        <td class="num">${formatNum(line.amount)}</td>
+      </tr>`
+        )
+        .join("")
+    : `<tr><td class="center" colspan="6">No beneficiary lines recorded on this receipt.</td></tr>`;
+
+  const distRows = distributions
     .map(
       (dist) => `<tr>
       <td>${escapeHtml(dist.monthLabel)}</td>
@@ -726,55 +1008,97 @@ export function printReceiptA4(receipt: {
     <div class="header">
       <div>
         <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">Official Donation Receipt</div>
+        <div class="branch">NGO ERP · Donations</div>
+        <div class="doc-title">Official Donation Receipt</div>
+        <div class="sub">${escapeHtml(receipt.restrictFund ? "Restricted donation" : "Unrestricted donation")}${
+          receipt.restrictFund && receipt.fundName ? ` · ${escapeHtml(receipt.fundName)}` : ""
+        }</div>
       </div>
-      <div style="text-align:right;">
-        <div style="font-weight:700;font-size:14px;">${escapeHtml(receipt.receiptNo)}</div>
-        <div class="sub">Receipt Date: ${escapeHtml(receipt.receiptDate)} · Voucher: ${escapeHtml(
-          receipt.voucherNo || "-"
-        )}</div>
+      <div class="doc-no">
+        <div>${escapeHtml(receipt.receiptNo)}</div>
+        <div class="sub">Receipt date: ${escapeHtml(receipt.receiptDate)}</div>
+        <div class="sub">Voucher: ${escapeHtml(receipt.voucherNo || "—")}</div>
       </div>
     </div>
-    <div class="box grid">
-      <div class="kv"><span class="k">Donor:</span><span>${escapeHtml(receipt.donorName)}</span></div>
-      <div class="kv"><span class="k">Donation Date:</span><span>${escapeHtml(
-        receipt.donationDate
-      )}</span></div>
-      <div class="kv"><span class="k">Fund Restriction:</span><span>${
-        receipt.restrictFund
-          ? `Restricted (${escapeHtml(receipt.fundName || "Fund")})`
-          : "Unrestricted"
-      }</span></div>
-      <div class="kv"><span class="k">Instrument Ref:</span><span>${escapeHtml(
-        receipt.instrumentNo || "Cash"
-      )}</span></div>
-      <div class="kv" style="grid-column:span 2;"><span class="k">Amount in Words:</span><span><strong>${escapeHtml(
-        amountInWords(receipt.totalAmount)
-      )}</strong></span></div>
+
+    <div class="box">
+      <div class="box-title">Donor &amp; Payment Details</div>
+      <div class="grid">
+        <div class="kv"><span class="k">Donor</span><span>${escapeHtml(receipt.donorName)}</span></div>
+        <div class="kv"><span class="k">Contact</span><span>${escapeHtml(receipt.donorPhone || "—")}</span></div>
+        <div class="kv"><span class="k">Donation date</span><span>${escapeHtml(receipt.donationDate)}</span></div>
+        <div class="kv"><span class="k">Instrument ref</span><span>${escapeHtml(receipt.instrumentNo || "Cash")}</span></div>
+        <div class="kv"><span class="k">Fund</span><span>${escapeHtml(
+          receipt.restrictFund ? receipt.fundName || "Restricted" : "General Welfare"
+        )}</span></div>
+        <div class="kv"><span class="k">Beneficiary lines</span><span>${lines.length}</span></div>
+      </div>
     </div>
+
+    <div class="amount-words">
+      Received with thanks the sum of <b>${escapeHtml(amountInWords(receipt.totalAmount))}</b>
+      <span class="sub">(PKR ${formatNum(receipt.totalAmount)})</span>
+    </div>
+
     <table>
-      <thead><tr><th>#</th><th>Donee / Beneficiary</th><th>Fund / Category</th><th>Period</th><th class="num">Amount (PKR)</th></tr></thead>
+      <thead>
+        <tr>
+          <th class="center" style="width:34px;">#</th>
+          <th>Beneficiary</th>
+          <th>Category</th>
+          <th>Support period</th>
+          <th>Remarks</th>
+          <th class="num">Amount (PKR)</th>
+        </tr>
+      </thead>
       <tbody>${lineRows}</tbody>
+      <tfoot>
+        <tr>
+          <td colspan="5" class="num">Total donated</td>
+          <td class="num">${formatNum(receipt.totalAmount)}</td>
+        </tr>
+      </tfoot>
     </table>
+
     ${
-      receipt.distributions.length > 0
-        ? `<div style="margin-top:14px;font-weight:700;color:#065f46;">Month-wise Support Distribution</div>
-           <table><thead><tr><th>Month</th><th>Beneficiary</th><th class="num">Allocated (PKR)</th></tr></thead><tbody>${distRows}</tbody></table>`
+      distributions.length > 0
+        ? `<div class="box" style="margin-top:10px;">
+             <div class="box-title">Month-wise support distribution</div>
+             <table>
+               <thead><tr><th>Month</th><th>Beneficiary</th><th class="num">Allocated (PKR)</th></tr></thead>
+               <tbody>${distRows}</tbody>
+             </table>
+           </div>`
         : ""
     }
+
+    ${receipt.remarks ? `<div class="note">Remarks: ${escapeHtml(receipt.remarks)}</div>` : ""}
+    <div class="note">
+      This receipt is computer generated from the Shauoor Welfare Society ERP and is valid without a
+      manual signature when stamped by the organisation.
+    </div>
     <div class="sigs">
       <div class="sig">Donor Signature</div>
       <div class="sig">Cashier / Accounts</div>
       <div class="sig">Authorized Signatory</div>
     </div>
   `;
+
   openPrintWindow(
-    html,
+    toolbarHtml("Print Receipt") + html,
     pageCssFor(paper, "portrait"),
-    paper === "A5" ? PAPER_A5_CSS : ""
+    paper === "A5" ? PAPER_A5_CSS : "",
+    { autoPrint: true, target: options.target }
   );
 }
 
+/**
+ * Welfare disbursement batch sheet (A4/A5 landscape).
+ *
+ * One hairline-grid row per paid beneficiary, printed total with amount in
+ * words, and the three workflow signatures — all in the same ink-light palette
+ * as the rest of the ERP documents.
+ */
 export function printDisbursementA4(batch: {
   batchNo: string;
   title: string;
@@ -791,55 +1115,110 @@ export function printDisbursementA4(batch: {
     programName?: string;
     paidAmount: number;
   }>;
-}, options: { paper?: PrintPaper } = {}): void {
+}, options: { paper?: PrintPaper; target?: Window | null } = {}): void {
   const paper: PrintPaper = options.paper === "A5" ? "A5" : "A4";
-  const rows = batch.lines
-    .map(
-      (line, index) => `<tr>
-      <td>${index + 1}</td>
-      <td>${escapeHtml(line.receiptNo || "-")}</td>
-      <td>${escapeHtml(line.donorName || "-")}</td>
-      <td>${escapeHtml(line.doneeName || "-")} (${escapeHtml(line.doneeCategory || "-")})</td>
-      <td>${escapeHtml(line.programName || "-")}</td>
-      <td class="num">${formatNum(line.paidAmount)}</td>
-    </tr>`
-    )
-    .join("");
+  const lines = batch.lines ?? [];
+  const paidTotal = lines.reduce((sum, line) => sum + Number(line.paidAmount || 0), 0);
+
+  const rows = lines.length
+    ? lines
+        .map(
+          (line, index) => `<tr>
+        <td class="center">${index + 1}</td>
+        <td class="mono">${escapeHtml(line.receiptNo || "—")}</td>
+        <td>${escapeHtml(line.donorName || "—")}</td>
+        <td>${escapeHtml(line.doneeName || "General Welfare")}</td>
+        <td>${escapeHtml(line.doneeCategory || "—")}</td>
+        <td>${escapeHtml(line.programName || "—")}</td>
+        <td class="num">${formatNum(line.paidAmount)}</td>
+      </tr>`
+        )
+        .join("")
+    : `<tr><td class="center" colspan="7">No beneficiary lines recorded on this batch.</td></tr>`;
 
   const html = `
     <div class="header">
       <div>
         <div class="brand">Shauoor Welfare Society</div>
-        <div class="sub">Welfare Disbursement Batch — ${escapeHtml(batch.title)}</div>
+        <div class="branch">NGO ERP · Disbursements</div>
+        <div class="doc-title">Welfare Disbursement Batch Sheet</div>
+        <div class="sub">${escapeHtml(batch.title)}</div>
       </div>
-      <div style="text-align:right;">
-        <div style="font-weight:700;">${escapeHtml(batch.batchNo)}</div>
-        <div class="sub">Date: ${escapeHtml(batch.batchDate)} · Status: ${escapeHtml(
-          batch.status.toUpperCase()
-        )} · Voucher: ${escapeHtml(batch.voucherNo || "-")}</div>
+      <div class="doc-no">
+        <div>${escapeHtml(batch.batchNo)}</div>
+        <div class="sub">Date: ${escapeHtml(batch.batchDate)}</div>
+        <div class="sub">Status: <span class="badge">${escapeHtml(batch.status.toUpperCase())}</span></div>
+        <div class="sub">Voucher: ${escapeHtml(batch.voucherNo || "—")}</div>
       </div>
     </div>
+
+    <div class="box">
+      <div class="box-title">Batch Summary</div>
+      <div class="grid">
+        <div class="kv"><span class="k">Fund / program</span><span>${escapeHtml(
+          batch.programName || "General Welfare"
+        )}</span></div>
+        <div class="kv"><span class="k">Beneficiary lines</span><span>${lines.length}</span></div>
+        <div class="kv"><span class="k">Total paid</span><span>PKR ${formatNum(
+          batch.totalAmount || paidTotal
+        )}</span></div>
+        <div class="kv"><span class="k">Payment voucher</span><span>${escapeHtml(
+          batch.voucherNo || "Not posted yet"
+        )}</span></div>
+      </div>
+    </div>
+
     <table>
-      <thead><tr><th>#</th><th>Receipt Ref</th><th>Donor</th><th>Donee</th><th>Program</th><th class="num">Paid (PKR)</th></tr></thead>
-      <tbody>
-        ${rows}
-        <tr style="font-weight:700;background:#f1f5f9;">
-          <td colspan="5" style="text-align:right;">TOTAL DISBURSED (${escapeHtml(
-            amountInWords(batch.totalAmount)
-          )})</td>
-          <td class="num">${formatNum(batch.totalAmount)}</td>
+      <thead>
+        <tr>
+          <th class="center" style="width:34px;">#</th>
+          <th style="width:120px;">Receipt ref</th>
+          <th>Donor</th>
+          <th>Donee / beneficiary</th>
+          <th style="width:110px;">Category</th>
+          <th>Program</th>
+          <th class="num" style="width:110px;">Paid (PKR)</th>
         </tr>
-      </tbody>
+      </thead>
+      <tbody>${rows}</tbody>
+      <tfoot>
+        <tr>
+          <td colspan="6" class="num">Total disbursed — ${escapeHtml(
+            amountInWords(batch.totalAmount || paidTotal)
+          )}</td>
+          <td class="num">${formatNum(batch.totalAmount || paidTotal)}</td>
+        </tr>
+      </tfoot>
     </table>
+
+    <div class="note">
+      Payments listed above are recorded against the receipt references shown. Keep this sheet with the
+      signed payment voucher for audit.
+    </div>
     <div class="sigs">
       <div class="sig">Generated By</div>
       <div class="sig">Approved By</div>
       <div class="sig">Proceeded / Paid By</div>
+      <div class="sig">Receiver / Beneficiary Representative</div>
     </div>
   `;
+
   openPrintWindow(
-    html,
-    paper === "A5" ? "size: A5 landscape; margin: 6mm;" : "size: A4 landscape; margin: 12mm;",
-    paper === "A5" ? PAPER_A5_CSS : ""
+    toolbarHtml("Print Batch Sheet") + html,
+    paper === "A5" ? "size: A5 landscape; margin: 6mm;" : "size: A4 landscape; margin: 10mm;",
+    paper === "A5" ? PAPER_A5_CSS : "",
+    { autoPrint: true, target: options.target }
   );
+}
+
+/** Small screen-only toolbar shared by the single-document prints. */
+function toolbarHtml(printLabel: string): string {
+  return `<div class="toolbar no-print">
+      <span class="pos">Preview</span>
+      <span class="spacer"></span>
+      <button type="button" class="primary" onclick="window.print()">🖨 ${escapeHtml(
+        printLabel
+      )}</button>
+      <button type="button" onclick="window.close()">Close</button>
+    </div>`;
 }
