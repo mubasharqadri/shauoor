@@ -3,28 +3,18 @@ import { db } from "@/db";
 import { disbursementBatches, disbursementLines, vouchers } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
-import { createVoucher, findAccountByCode } from "@/lib/posting";
 import {
   attachLineReferences,
+  payDisbursementBatch,
   pickMonth,
   receiptSchedules,
+  receiptIdsOfBatch,
   resolveDisbursementLines,
   syncDisbursedAmounts,
   type ResolvedDisbursementLine,
 } from "@/lib/disbursements";
 import { eq } from "drizzle-orm";
 import { toUserMessage } from "@/lib/api-errors";
-
-/** Receipts touched by a batch (needed to refresh what is still open). */
-async function batchReceiptIds(batchId: number): Promise<number[]> {
-  const rows = await db
-    .select({ receiptId: disbursementLines.receiptId })
-    .from(disbursementLines)
-    .where(eq(disbursementLines.batchId, batchId));
-  return rows
-    .map((row) => Number(row.receiptId ?? 0))
-    .filter((id) => Number.isFinite(id) && id > 0);
-}
 
 /** One batch with its lines — used by the view/edit dialogs. */
 export async function GET(
@@ -116,63 +106,9 @@ export async function PATCH(
       return NextResponse.json({ error: "Batch is already paid" }, { status: 400 });
     }
 
-    const total = Number(existing.totalAmount || 0);
-    const vType = existing.voucherType === "BPV" ? "BPV" : "CPV";
-    const expAcc = await findAccountByCode("5000");
-    const cashAcc = await findAccountByCode(vType === "CPV" ? "1000" : "1010");
-    const lines = await db
-      .select()
-      .from(disbursementLines)
-      .where(eq(disbursementLines.batchId, numId));
-
-    let postedVoucher = null;
-    if (expAcc && cashAcc && total > 0) {
-      postedVoucher = await createVoucher({
-        voucherType: vType,
-        voucherDate: existing.batchDate,
-        narration: `Disbursement batch ${existing.batchNo}: ${existing.title}`,
-        sourceModule: "disbursements",
-        sourceId: numId,
-        createdBy: auth.user.fullName,
-        lines: [
-          {
-            accountId: expAcc.id,
-            debit: total,
-            credit: 0,
-            narration: existing.title,
-            partnerType: lines[0]?.doneeId ? "donee" : "",
-            partnerId: lines[0]?.doneeId ?? null,
-            partnerName: lines[0]?.doneeName || "",
-            costCenterId: existing.costCenterId,
-          },
-          {
-            accountId: cashAcc.id,
-            debit: 0,
-            credit: total,
-            narration: `Paid batch ${existing.batchNo}`,
-            costCenterId: existing.costCenterId,
-          },
-        ],
-      });
-    }
-
-    const [updated] = await db
-      .update(disbursementBatches)
-      .set({
-        status: "paid",
-        proceededBy: auth.user.fullName,
-        proceededAt: new Date(),
-        voucherId: postedVoucher?.id ?? null,
-        voucherNo: postedVoucher?.voucherNo || "",
-      })
-      .where(eq(disbursementBatches.id, numId))
-      .returning();
-
-    // Paid money is now part of each month's release: keep the donor-facing
-    // schedule (and the receipts' “how much is still open”) in step.
-    await syncDisbursedAmounts(
-      lines.map((line) => Number(line.receiptId ?? 0)).filter((receiptId) => receiptId > 0)
-    );
+    // One implementation for “mark paid”: posts the CPV/BPV voucher and refreshes
+    // the receipts' month-wise released figures.
+    const paid = await payDisbursementBatch(existing, { paidBy: auth.user.fullName });
 
     await logAudit({
       userId: auth.user.userId,
@@ -180,14 +116,14 @@ export async function PATCH(
       module: "disbursements",
       action: "pay",
       recordId: String(numId),
-      summary: `Marked Disbursement Batch ${existing.batchNo} Paid & posted ${postedVoucher?.voucherNo || ""}`,
+      summary: `Marked Disbursement Batch ${existing.batchNo} Paid & posted ${paid.row.voucherNo || ""}`,
       changes: diffRows(
         existing as unknown as Record<string, unknown>,
-        updated as unknown as Record<string, unknown>
+        paid.row as unknown as Record<string, unknown>
       ),
     });
 
-    return NextResponse.json({ row: updated });
+    return NextResponse.json({ row: paid.row, warning: paid.warning });
   }
 
   if (body.action === "cancel") {
@@ -207,7 +143,7 @@ export async function PATCH(
         .where(eq(vouchers.id, existing.voucherId));
     }
 
-    await syncDisbursedAmounts(await batchReceiptIds(numId));
+    await syncDisbursedAmounts(await receiptIdsOfBatch(numId));
 
     await logAudit({
       userId: auth.user.userId,
@@ -402,7 +338,7 @@ export async function DELETE(
   if (!existing) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
-  const affectedReceipts = await batchReceiptIds(numId);
+  const affectedReceipts = await receiptIdsOfBatch(numId);
   await db.delete(disbursementBatches).where(eq(disbursementBatches.id, numId));
   if (existing.voucherId) {
     await db.update(vouchers).set({ status: "cancelled" }).where(eq(vouchers.id, existing.voucherId));

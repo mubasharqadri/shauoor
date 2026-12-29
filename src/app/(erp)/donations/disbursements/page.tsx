@@ -1222,7 +1222,15 @@ export default function DisbursementsPage() {
           programName: "Monthly stipend",
           remarks: "Bank portal 25-Dec",
         }}
-        onUpload={async (importRows) => {
+        hint="Membership numbers are matched to donors and their receipts; each line settles the open month of that receipt's schedule"
+        extraOption={{
+          key: "postVoucher",
+          label: "Post the payment voucher and mark the batch Paid.",
+          description:
+            "The file lists money already paid out, so the batch is completed on import and each receipt's month-wise released amount is updated. Untick to import a draft batch and pay it later from the list.",
+          defaultChecked: true,
+        }}
+        onUpload={async (importRows, options) => {
           const res = await fetch("/api/donations/disbursements", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -1231,15 +1239,24 @@ export default function DisbursementsPage() {
               title: `Bank portal payment ${today}`,
               batchDate: today,
               notes: "Imported from bank portal membership list",
+              postVoucher: options.postVoucher !== false,
             }),
           });
           const json = await readJson(res);
           if (!res.ok) throw new Error(json.error || "Import failed");
           refreshList();
+          const status = String(json.row?.status || "");
+          const posted =
+            status === "paid"
+              ? json.voucherNo
+                ? ` · paid, voucher ${json.voucherNo} posted`
+                : " · paid"
+              : " · saved as draft";
           toast(
-            `Created ${json.row.batchNo} with ${json.count} beneficiary line(s)` +
+            `Created ${json.row.batchNo} with ${json.count} beneficiary line(s)${posted}` +
               (json.unresolved?.length ? ` · ${json.unresolved.length} unmatched` : "")
           );
+          if (json.warning) toast(json.warning, "error");
         }}
       />
 

@@ -1642,6 +1642,7 @@ export default function DonationReceiptsPage() {
         open={importOpen}
         onClose={() => setImportOpen(false)}
         title="Donation Receipts"
+        hint="Every row group becomes one receipt; each receipt is saved and its CRV/BRV voucher is posted automatically"
         templateColumns={[
           { key: "membershipNo", label: "Donor Membership No" },
           { key: "donorId", label: "Donor ID" },
@@ -1686,12 +1687,12 @@ export default function DonationReceiptsPage() {
           if (!res.ok) throw new Error(json.error || "Import failed");
           qc.invalidateQueries({ queryKey: ["list"] });
           toast(
-            `Imported ${json.count} receipt(s)` +
+            `Imported ${json.count} receipt(s) & posted ${json.voucherCount ?? 0} voucher(s)` +
               (json.unresolved?.length
                 ? ` · ${json.unresolved.length} membership no. not found`
-                : "") +
-              (json.warning ? " · voucher warning" : "")
+                : "")
           );
+          if (json.warning) toast(json.warning, "error");
         }}
       />
 

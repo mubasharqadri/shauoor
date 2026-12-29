@@ -7,6 +7,7 @@ import {
   donors,
 } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
+import { hasPermission } from "@/lib/permissions";
 import { logAudit, diffRows } from "@/lib/audit";
 import { asc, count, desc, eq, inArray, like, sql } from "drizzle-orm";
 import {
@@ -20,6 +21,7 @@ import {
 } from "@/lib/list-query";
 import { toUserMessage } from "@/lib/api-errors";
 import {
+  payDisbursementBatch,
   pickMonth,
   receiptSchedules,
   resolveDisbursementLines,
@@ -316,20 +318,66 @@ export async function POST(req: NextRequest) {
         createdBy: importAuth.user.fullName,
       });
 
+      /* ---------------------------------------------------------------- *
+       * A bank-portal file is a record of money that has already left the
+       * account, so the batch is completed on import: the payment voucher
+       * (CPV/BPV) is posted and the batch is marked paid, which also updates
+       * each receipt's month-wise release figures. Pass `postVoucher: false`
+       * to stop at a draft batch for review.
+       * ---------------------------------------------------------------- */
+      // Completing the batch posts a payment voucher, so it needs the same right
+      // as the “Mark paid” action — an import-only role still gets a draft batch.
+      const mayPay = hasPermission(importAuth.user.permissions, "disbursements", "edit");
+      const completeOnImport = body.postVoucher !== false && mayPay;
+      let row = created;
+      let warning = body.postVoucher !== false && !mayPay
+        ? "Imported as a draft batch: your role cannot post payment vouchers (needs disbursements.edit)."
+        : "";
+      let voucherNo = "";
+
+      if (completeOnImport && totalAmount <= 0) {
+        warning =
+          "Imported as a draft batch: the matched receipts have nothing left to pay for the selected month.";
+      }
+
+      if (completeOnImport && totalAmount > 0) {
+        const paid = await payDisbursementBatch(created, {
+          paidBy: importAuth.user.fullName,
+        });
+        row = paid.row;
+        voucherNo = paid.row.voucherNo || "";
+
+        if (paid.warning) {
+          // No voucher means the batch must not claim to be paid: keep it as a
+          // draft so it can be paid from the list once the cause is fixed.
+          const [draft] = await db
+            .update(disbursementBatches)
+            .set({ status: "draft", voucherId: null, voucherNo: "", proceededBy: "", proceededAt: null })
+            .where(eq(disbursementBatches.id, created.id))
+            .returning();
+          row = draft ?? row;
+          warning = `Imported as a draft batch — ${paid.warning}`;
+        }
+      }
+
       await logAudit({
         userId: importAuth.user.userId,
         userName: importAuth.user.fullName,
         module: "disbursements",
         action: "import",
         recordId: String(created.id),
-        summary: `Imported ${resolved.lines.length} bank-portal member payment(s) into ${created.batchNo}`,
+        summary: completeOnImport
+          ? `Imported ${resolved.lines.length} bank-portal member payment(s) into ${created.batchNo}, marked paid & posted ${voucherNo || "no voucher"}`
+          : `Imported ${resolved.lines.length} bank-portal member payment(s) into ${created.batchNo} (draft)`,
       });
 
       return NextResponse.json(
         {
-          row: created,
+          row,
           count: resolved.lines.length,
           totalAmount,
+          voucherNo,
+          warning,
           unresolved: resolved.unresolved,
         },
         { status: 201 }
