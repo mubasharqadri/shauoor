@@ -82,6 +82,7 @@ interface BatchRow {
 }
 
 interface LineForm {
+  clientKey: number;
   membershipNo: string;
   donorId: string;
   donorName: string;
@@ -106,7 +107,9 @@ interface BatchForm {
   lines: LineForm[];
 }
 
+let nextLineKey = 0;
 const blankLine = (): LineForm => ({
+  clientKey: ++nextLineKey,
   membershipNo: "",
   donorId: "",
   donorName: "",
@@ -303,6 +306,7 @@ export default function DisbursementsPage() {
         lines:
           batch.lines.length > 0
             ? batch.lines.map((line) => ({
+                clientKey: ++nextLineKey,
                 membershipNo: line.donorMembershipNo || "",
                 donorId: line.donorId ? String(line.donorId) : "",
                 donorName: line.donorName || "",
@@ -826,7 +830,7 @@ export default function DisbursementsPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setForm({ ...form, lines: [...form.lines, blankLine()] })}
+                    onClick={() => { const newLine = blankLine(); setForm((current) => ({ ...current, lines: [...current.lines, newLine] })); }}
                     className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
                   >
                     <Plus className="w-3.5 h-3.5" /> Add line
@@ -852,13 +856,16 @@ export default function DisbursementsPage() {
 
                     {form.lines.map((line, idx) => {
                       const update = (patch: Partial<LineForm>) => {
-                        const updated = [...form.lines];
-                        updated[idx] = { ...updated[idx], ...patch };
-                        setForm({ ...form, lines: updated });
+                        setForm((current) => ({
+                          ...current,
+                          lines: current.lines.map((row) =>
+                            row.clientKey === line.clientKey ? { ...row, ...patch } : row
+                          ),
+                        }));
                       };
                       return (
                         <div
-                          key={idx}
+                          key={line.clientKey}
                           className={`${LINE_GRID} gap-x-2 items-center px-3 py-1 entry-lines-row`}
                         >
                           <span className="text-[11px] font-semibold text-slate-400 tabular-nums">
@@ -880,7 +887,12 @@ export default function DisbursementsPage() {
                           <LookupSelect
                             entity="receipts"
                             value={line.receiptId}
-                            onChange={(value) => update({ receiptId: value })}
+                            onChange={(value) => update({
+                              receiptId: value, receiptNo: "", receiptDate: "", monthKey: "",
+                              ...(line.receiptId && line.receiptId !== value
+                                ? { paidAmount: "", doneeId: "", doneeName: "", doneeCategory: "" }
+                                : {}),
+                            })}
                             onSelect={async (option) => {
                               if (!option) return;
                               try {
@@ -910,24 +922,26 @@ export default function DisbursementsPage() {
                                   [String(option.id)]: months,
                                 }));
                                 const open = months.find((month) => month.remaining > 0) ?? months[0];
-                                update({
-                                  receiptNo: receipt.receiptNo ?? "",
-                                  receiptDate: receipt.receiptDate ?? "",
-                                  donorId: receipt.donorId
-                                    ? String(receipt.donorId)
-                                    : line.donorId,
-                                  donorName: receipt.donorName ?? "",
-                                  monthKey: open?.monthKey ?? "",
-                                  paidAmount:
-                                    line.paidAmount ||
-                                    String(open?.remaining ?? receipt.totalAmount ?? ""),
-                                  doneeId:
-                                    receipt.lines?.[0]?.doneeId
-                                      ? String(receipt.lines[0].doneeId)
-                                      : line.doneeId,
-                                  doneeName: receipt.lines?.[0]?.doneeName ?? "",
-                                  doneeCategory: receipt.lines?.[0]?.category ?? "",
-                                });
+                                // The load is asynchronous; merge into the latest form only if
+                                // this exact line still references the selected receipt.
+                                setForm((current) => ({
+                                  ...current,
+                                  lines: current.lines.map((row) => {
+                                    if (row.clientKey !== line.clientKey || row.receiptId !== String(option.id)) return row;
+                                    return {
+                                      ...row,
+                                      receiptNo: receipt.receiptNo ?? "",
+                                      receiptDate: receipt.receiptDate ?? "",
+                                      donorId: receipt.donorId ? String(receipt.donorId) : row.donorId,
+                                      donorName: receipt.donorName ?? "",
+                                      monthKey: row.monthKey || open?.monthKey || "",
+                                      paidAmount: row.paidAmount || String(open?.remaining ?? receipt.totalAmount ?? ""),
+                                      doneeId: row.doneeId || (receipt.lines?.[0]?.doneeId ? String(receipt.lines[0].doneeId) : ""),
+                                      doneeName: row.doneeName || receipt.lines?.[0]?.doneeName || "",
+                                      doneeCategory: row.doneeCategory || receipt.lines?.[0]?.category || "",
+                                    };
+                                  }),
+                                }));
                               } catch {
                                 /* hydration is a convenience only */
                               }
@@ -1015,10 +1029,10 @@ export default function DisbursementsPage() {
                               <button
                                 type="button"
                                 onClick={() =>
-                                  setForm({
-                                    ...form,
-                                    lines: form.lines.filter((_, i) => i !== idx),
-                                  })
+                                  setForm((current) => ({
+                                    ...current,
+                                    lines: current.lines.filter((row) => row.clientKey !== line.clientKey),
+                                  }))
                                 }
                                 className="p-1 rounded text-rose-600 hover:bg-rose-50"
                                 title="Remove line"

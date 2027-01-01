@@ -23,6 +23,24 @@ test("new blank baseline and legacy dump upgrade are executable; legacy patch is
     const before=(await legacy.query("select count(*)::int n, sum(total_debit)::text debit, sum(total_credit)::text credit from public.vouchers")).rows;
     const patch=readFileSync("database/patches/2027-01-01-auth-hardening.sql","utf8");
     await legacy.exec(patch);await legacy.exec(patch);
+    // Simulate the older Neon clone (all fourteen columns were absent).
+    await legacy.exec(`
+      ALTER TABLE public.disbursement_lines DROP COLUMN IF EXISTS month_key;
+      ALTER TABLE public.donation_receipts DROP COLUMN IF EXISTS purpose, DROP COLUMN IF EXISTS admin_share_percent,
+        DROP COLUMN IF EXISTS admin_share_amount, DROP COLUMN IF EXISTS program_amount;
+      ALTER TABLE public.employees DROP COLUMN IF EXISTS payment_mode, DROP COLUMN IF EXISTS bank_name,
+        DROP COLUMN IF EXISTS bank_branch, DROP COLUMN IF EXISTS bank_account_title, DROP COLUMN IF EXISTS bank_account_no;
+      ALTER TABLE public.salary_slips DROP COLUMN IF EXISTS payment_mode, DROP COLUMN IF EXISTS bank_name,
+        DROP COLUMN IF EXISTS bank_account_no, DROP COLUMN IF EXISTS remarks;
+    `);
+    const receiptsBefore=(await legacy.query("SELECT count(*)::int n,sum(total_amount)::text total FROM public.donation_receipts")).rows;
+    const drift=readFileSync("database/patches/2027-01-01-legacy-schema-drift.sql","utf8");
+    await legacy.exec(drift);await legacy.exec(drift);
+    assert.deepEqual((await legacy.query("SELECT count(*)::int n,sum(total_amount)::text total FROM public.donation_receipts")).rows,receiptsBefore);
+    assert.equal((await legacy.query<{n:number}>("SELECT count(*)::int n FROM public.donation_receipts WHERE purpose='Program' AND program_amount<>total_amount")).rows[0].n,0);
+    await legacy.query("SELECT month_key FROM public.disbursement_lines LIMIT 0");
+    await legacy.query("SELECT payment_mode,bank_name,bank_branch,bank_account_title,bank_account_no FROM public.employees LIMIT 0");
+    await legacy.query("SELECT payment_mode,bank_name,bank_account_no,remarks FROM public.salary_slips LIMIT 0");
     assert.deepEqual((await legacy.query("select count(*)::int n, sum(total_debit)::text debit, sum(total_credit)::text credit from public.vouchers")).rows,before);
     assert.equal((await legacy.query<{n:number}>("select count(*)::int n from public.vouchers where total_debit<>total_credit")).rows[0].n,0);
   }finally{await fresh.close();await legacy.close();}

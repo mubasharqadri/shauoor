@@ -34,6 +34,8 @@ async function main() {
         // The immutable historical demo dump predates this additive patch.
         const patch=await readFile("database/patches/2027-01-01-auth-hardening.sql","utf8");
         await client.query(patch.replace(/^BEGIN;\s*$/m,"").replace(/^COMMIT;\s*$/m,""));
+        const driftPatch=await readFile("database/patches/2027-01-01-legacy-schema-drift.sql","utf8");
+        await client.query(driftPatch.replace(/^BEGIN;\s*$/m,"").replace(/^COMMIT;\s*$/m,""));
         await client.query("SET LOCAL search_path TO public");
         await client.query("insert into accounts(code,name,type) values('4030','NGO Operations Income','Income') on conflict(code) do nothing");
         const admin=await client.query("select u.id from users u join roles r on r.id=u.role_id where r.permissions @> '[\"*\"]'::jsonb order by u.id limit 1");

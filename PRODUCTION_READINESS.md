@@ -82,10 +82,13 @@ substitute for the final Neon/Vercel preview and accountant acceptance check.
    branch/clone. Keep real data out of Preview.
 2. Check the existing schema against the current branch; verify the previous
    December patches are present. Do not run drizzle-kit push blindly.
-3. On the clone, apply only
-   `database/patches/2027-01-01-auth-hardening.sql`, the new additive tables
-   `auth_sessions`, `auth_attempts` and `financial_import_refs`.
-   The patch is rerunnable and does not delete or update business data.
+3. On the clone, apply `database/patches/2027-01-01-auth-hardening.sql` and
+   `database/patches/2027-01-01-legacy-schema-drift.sql`. Both are additive and
+   rerunnable. The latter reconciles 14 columns missing in the older Neon schema
+   (donation purpose/operations allocation, disbursement month, HR payment fields).
+   It backfills legacy receipt program totals only when adding the column.
+   Historical unlinked disbursements remain unlinked; do not invent references.
+   Review the default cash payment mode for historical payroll records.
 4. Run `database/verify-integrity.sql` before and after. Legacy business
    discrepancies must be reviewed, not automatically rewritten.
 5. Configure a private random JWT_SECRET (32+ characters) in Vercel Preview,
@@ -97,7 +100,7 @@ substitute for the final Neon/Vercel preview and accountant acceptance check.
    accountant-approved fiscal-year tax slabs. Confirm current chart codes
    1000, 1010, 1200, 1210, 2300, 4000, 4010, 4030, 5000 and 5100.
 7. Only after explicit production approval and validated backups, apply the
-   same additive patch to Production; deploy the verified commit, verify login
+   same additive patches to Production; deploy the verified commit, verify login
    and read-only health, reconcile accounting totals. Retain the existing
    instance and rollback plan. Rolling back the code would reintroduce the old
    authentication vulnerabilities, so restrict access if a rollback is needed.
