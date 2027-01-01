@@ -117,7 +117,7 @@ export async function GET(req: NextRequest) {
       stageOrder: [...PIPELINE_STAGES],
     });
   } catch (err) {
-    console.error("GET crm reports error:", err);
+    console.error("GET crm reports error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to build CRM report.") },
       { status: 500 }

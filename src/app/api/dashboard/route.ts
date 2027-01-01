@@ -223,7 +223,7 @@ export async function GET() {
       })),
     });
   } catch (err) {
-    console.error("GET dashboard error:", err);
+    console.error("GET dashboard error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to load dashboard metrics.") },
       { status: 500 }

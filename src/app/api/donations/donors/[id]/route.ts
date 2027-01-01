@@ -1,6 +1,6 @@
 import { donors } from "@/db/schema";
 import { createCrudItemHandlers } from "@/lib/crud";
-import { hashPassword } from "@/lib/crypto";
+import { hashPassword, validateNewPassword } from "@/lib/crypto";
 import { db } from "@/db";
 import { attachGeoNames } from "@/lib/person-geo";
 import { and, eq, ne } from "drizzle-orm";
@@ -17,6 +17,7 @@ const h = createCrudItemHandlers({
   },
   beforeUpdate: async (id, b) => {
     const copy: Record<string, unknown> = { ...b, updatedAt: new Date() };
+    delete copy.passwordHash;
     if (copy.membershipNo) {
       const existing = await db
         .select({ id: donors.id })
@@ -32,7 +33,7 @@ const h = createCrudItemHandlers({
       }
     }
     if (copy.portalPassword) {
-      copy.passwordHash = hashPassword(String(copy.portalPassword));
+      copy.passwordHash = hashPassword(validateNewPassword(copy.portalPassword));
     }
     delete copy.portalPassword;
     if (copy.portalEmail) {

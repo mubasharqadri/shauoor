@@ -339,7 +339,7 @@ export async function GET(req: NextRequest) {
       hasMore,
     });
   } catch (err) {
-    console.error(`GET options (${entity}) error:`, err);
+    console.error(`GET options (${entity}) error:`);
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to load options.") },
       { status: 500 }

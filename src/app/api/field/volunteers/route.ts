@@ -55,7 +55,7 @@ export async function GET(req: NextRequest) {
       truncated: Number(totals[0]?.value ?? 0) > rows.length,
     });
   } catch (err) {
-    console.error("GET volunteers error:", err);
+    console.error("GET volunteers error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch volunteers.") },
       { status: 500 }

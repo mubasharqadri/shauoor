@@ -10,6 +10,7 @@ export default function DatabaseBackupPage() {
     tables: Array<{ table: string; rows: number }>;
     totalTables: number;
     totalRows: number;
+    canDownload:boolean;
   }>({
     queryKey: ["db-backup-stats"],
     queryFn: async () => (await fetch("/api/database/backup")).json(),
@@ -18,14 +19,14 @@ export default function DatabaseBackupPage() {
   return (
     <ErpShell
       title="Database Backup"
-      subtitle="Live PostgreSQL table sizes across all 45 tables & one-click SQL export"
+      subtitle="Data export and provider backup guidance"
       actions={
-        <a
-          href="/api/database/backup?download=sql"
+        data?.canDownload ? <a
+          href="/api/database/backup?download=json"
           className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-emerald-800 text-white text-xs font-semibold hover:bg-emerald-900"
         >
-          <Download className="w-4 h-4" /> Export SQL Backup
-        </a>
+          <Download className="w-4 h-4" /> Export Business JSON
+        </a> : undefined
       }
     >
       <div className="space-y-4">
@@ -33,7 +34,7 @@ export default function DatabaseBackupPage() {
           <div className="bg-white rounded-2xl border p-5">
             <div className="text-xs text-slate-500">PostgreSQL Tables</div>
             <div className="text-2xl font-extrabold text-emerald-900 mt-1">
-              {data?.totalTables || 45}
+              {data?.totalTables ?? "—"}
             </div>
           </div>
           <div className="bg-white rounded-2xl border p-5">
@@ -45,7 +46,7 @@ export default function DatabaseBackupPage() {
           <div className="bg-white rounded-2xl border p-5 flex items-center gap-3">
             <Database className="w-8 h-8 text-emerald-700" />
             <div className="text-xs text-slate-600">
-              Full schema backed by 71 foreign-key & query performance indexes.
+              For a restorable backup use your PostgreSQL provider or pg_dump. JSON excludes credentials and sessions.
             </div>
           </div>
         </div>

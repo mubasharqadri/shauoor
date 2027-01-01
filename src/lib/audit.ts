@@ -1,4 +1,4 @@
-import { db } from "@/db";
+import { db,isFinancialTransactionBound } from "@/db";
 import { auditLogs } from "@/db/schema";
 
 const SENSITIVE_KEYS = new Set([
@@ -64,6 +64,7 @@ export async function logAudit(params: {
       ipAddress: params.ipAddress || "127.0.0.1",
     });
   } catch (err) {
-    console.error("Audit log insert failed:", err);
+    if(isFinancialTransactionBound())throw err;
+    console.error("Audit log insert failed");
   }
 }

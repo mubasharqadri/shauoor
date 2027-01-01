@@ -107,7 +107,7 @@ export async function GET(req: NextRequest) {
       buildListResult(rows, Number(totalRows[0]?.value ?? 0), params)
     );
   } catch (err) {
-    console.error("GET attendance error:", err);
+    console.error("GET attendance error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch attendance logs.") },
       { status: 500 }

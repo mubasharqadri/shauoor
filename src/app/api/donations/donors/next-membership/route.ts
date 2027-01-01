@@ -1,12 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { donors } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
-import { getSessionUser } from "@/lib/access";
+import { eq, sql,like } from "drizzle-orm";
+import { requireAccess } from "@/lib/access";
 
 export async function GET(req: NextRequest) {
-  const user = await getSessionUser();
-  if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const auth=await requireAccess("donors","view");if("error" in auth)return auth.error;
 
   const check = new URL(req.url).searchParams.get("check");
   if (check) {
@@ -17,19 +16,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ exists: existing.length > 0 });
   }
 
-  const all = await db
-    .select({ membershipNo: donors.membershipNo })
-    .from(donors)
-    .orderBy(desc(donors.id));
-
-  let maxNum = 0;
-  for (const r of all) {
-    const m = String(r.membershipNo || "").match(/(\d+)$/);
-    if (m) {
-      const n = parseInt(m[1], 10);
-      if (n > maxNum) maxNum = n;
-    }
-  }
+  const [row]=await db.select({max:sql<string>`coalesce(max(case when ${donors.membershipNo} ~ '^DNR-[0-9]{1,9}$' then substring(${donors.membershipNo} from 5)::int end),0)`}).from(donors).where(like(donors.membershipNo,"DNR-%"));
+  const maxNum=Number(row?.max??0);
   const suggested = `DNR-${String(maxNum + 1).padStart(4, "0")}`;
   return NextResponse.json({ suggested });
 }

@@ -1,3 +1,5 @@
+import { moneyCents } from "@/lib/financial-validation";
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { employeeAdvances, employees } from "@/db/schema";
@@ -40,7 +42,7 @@ export async function GET(
   return NextResponse.json({ row });
 }
 
-export async function PATCH(
+async function PATCHHandler(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -61,6 +63,7 @@ export async function PATCH(
     return NextResponse.json({ error: "Advance not found" }, { status: 404 });
   }
 
+  if(adv.voucherId||adv.status==="Settled")return NextResponse.json({error:"A posted or settled advance cannot be modified directly."},{status:409});
   if (action === "approve") {
     if (adv.status === "Approved") {
       return NextResponse.json({ error: "Already approved" }, { status: 400 });
@@ -74,6 +77,7 @@ export async function PATCH(
     const advAcc = await findAccountByCode("1200");
     const cashAcc = await findAccountByCode("1000");
 
+    if(!advAcc||!cashAcc)throw new Error("Configure advance and cash accounts before approval.");
     let voucher = null;
     if (advAcc && cashAcc) {
       voucher = await createVoucher({
@@ -144,9 +148,9 @@ export async function PATCH(
           body.advanceType === undefined ? adv.advanceType : String(body.advanceType),
         monthKey: body.monthKey === undefined ? adv.monthKey : String(body.monthKey),
         amount:
-          body.amount === undefined ? adv.amount : Number(body.amount || 0).toFixed(2),
+          body.amount === undefined ? adv.amount : (moneyCents(body.amount,"Advance amount",true)/100).toFixed(2),
         reason: body.reason === undefined ? adv.reason : String(body.reason ?? ""),
-        status: body.status === undefined ? adv.status : String(body.status),
+        status: adv.status,
       })
       .where(eq(employeeAdvances.id, numId))
       .returning();
@@ -175,13 +179,20 @@ export async function PATCH(
   return NextResponse.json({ row: updated });
 }
 
-export async function DELETE(
+async function DELETEHandler(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const auth = await requireAccess("advances", "delete");
   if ("error" in auth) return auth.error;
   const { id } = await context.params;
+  const [adv]=await db.select().from(employeeAdvances).where(eq(employeeAdvances.id,Number(id))).limit(1);
+  if(!adv)return NextResponse.json({error:"Advance not found"},{status:404});
+  if(adv.voucherId||adv.status==="Settled")return NextResponse.json({error:"Posted advances cannot be deleted."},{status:409});
   await db.delete(employeeAdvances).where(eq(employeeAdvances.id, Number(id)));
   return NextResponse.json({ ok: true });
 }
+
+export const PATCH=financialRoute(PATCHHandler);
+
+export const DELETE=financialRoute(DELETEHandler);

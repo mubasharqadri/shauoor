@@ -277,7 +277,7 @@ export default function CrudPage({ config }: { config: CrudPageConfig }) {
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const data = event.data as { type?: string; id?: unknown } | null;
-      if (!data || data.type !== "shauoor:print-edit") return;
+      if (event.origin!==window.location.origin || !data || data.type !== "shauoor:print-edit") return;
       const id = Number(data.id);
       if (!Number.isFinite(id)) return;
       const row =

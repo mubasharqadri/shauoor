@@ -1,5 +1,6 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { Client, Pool } from "pg";
 import * as schema from "./schema";
 
@@ -34,19 +35,20 @@ const isServerless = Boolean(
  * Cloud PostgreSQL providers (Neon, Supabase, RDS, Railway) require TLS.
  * Local development (127.0.0.1 / localhost) does not.
  */
-function resolveSsl(url: string): false | { rejectUnauthorized: boolean } {
-  if (/sslmode=disable/i.test(url)) return false;
-  if (/localhost|127\.0\.0\.1|@db:|@postgres:/i.test(url)) return false;
-  if (/sslmode=(require|verify-ca|verify-full|prefer)/i.test(url) || isServerless) {
-    return { rejectUnauthorized: false };
+export function secureDatabaseUrl(raw:string):string {
+  const url=new URL(raw);
+  const local=["localhost","127.0.0.1","[::1]","db","postgres"].includes(url.hostname);
+  if(!local){
+    if(url.searchParams.get("sslmode")==="disable")throw new Error("TLS is required for a remote PostgreSQL database.");
+    url.searchParams.delete("uselibpqcompat");
+    url.searchParams.set("sslmode","verify-full");
   }
-  return false;
+  return url.toString();
 }
-
-function requireDatabaseUrl(): string {
-  const url = process.env.DATABASE_URL?.trim();
-  if (!url) throw new DatabaseNotConfiguredError();
-  return url;
+function requireDatabaseUrl():string {
+  const url=process.env.DATABASE_URL?.trim();
+  if(!url)throw new DatabaseNotConfiguredError();
+  return secureDatabaseUrl(url);
 }
 
 /**
@@ -57,7 +59,6 @@ function requireDatabaseUrl(): string {
 export function createDirectClient(): Client {
   return new Client({
     connectionString: requireDatabaseUrl(),
-    ssl: resolveSsl(requireDatabaseUrl()),
     connectionTimeoutMillis: 15_000,
   });
 }
@@ -74,9 +75,8 @@ function createPool(): Pool {
 
   const created = new Pool({
     connectionString: databaseUrl,
-    ssl: resolveSsl(databaseUrl),
     // Keep serverless function instances light to avoid exhausting connections
-    max: isServerless ? 3 : 10,
+    max: process.env.DB_POOL_MAX ? Math.max(1,Math.min(10,Number(process.env.DB_POOL_MAX)||3)) : isServerless ? 3 : 10,
     idleTimeoutMillis: isServerless ? 10_000 : 30_000,
     connectionTimeoutMillis: 15_000,
   });
@@ -127,6 +127,14 @@ function lazyProxy<T extends object>(resolve: () => T): T {
 
 export const pool: Pool = lazyProxy<Pool>(createPool);
 
-export const db: NodePgDatabase<typeof schema> = lazyProxy<NodePgDatabase<typeof schema>>(
-  createDb
-);
+export type DbExecutor = NodePgDatabase<typeof schema> | Parameters<Parameters<NodePgDatabase<typeof schema>["transaction"]>[0]>[0];
+const activeTransaction=new AsyncLocalStorage<DbExecutor>();
+export function isFinancialTransactionBound(){return !!activeTransaction.getStore();}
+export function withDbTransaction<T>(tx:DbExecutor,callback:()=>T):T {return activeTransaction.run(tx,callback);}
+export const db:NodePgDatabase<typeof schema>=new Proxy({} as NodePgDatabase<typeof schema>,{
+  get(_target,property){
+    const executor=activeTransaction.getStore()??createDb();
+    const value=Reflect.get(executor,property,executor);
+    return typeof value==="function"?value.bind(executor):value;
+  }
+});

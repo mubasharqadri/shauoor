@@ -1,3 +1,5 @@
+> **Release safety update (2027-01-01):** [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md) supersedes automatic database initialization, demo credential, backup, and financial import instructions below. Use the explicit guarded provisioner and additive patch.
+
 # Shauoor Welfare Society — Installation & Deployment Guide
 
 This guide explains how to install, configure the PostgreSQL database (with all 45 tables and demo data), and run the **Shauoor Welfare Society NGO Management & ERP** application on **Windows**, **Linux**, and **Web / Cloud** environments using **Node.js 24.14.x (LTS)**.
@@ -355,7 +357,7 @@ psql "postgresql://USER:PASSWORD@HOST/DB?sslmode=require" -v ON_ERROR_STOP=1 -f 
 DATABASE_URL="postgresql://USER:PASSWORD@HOST/DB?sslmode=require" node database/import-db.mjs
 ```
 
-**Step 6 — Verify**: open `https://YOUR-APP.vercel.app/api/health` → `{"ok":true}`, then sign in at `/login` with `admin@shauoor.org` / `admin123` (change the password immediately in **Administration → Users**).
+**Step 6 — Verify**: open `https://YOUR-APP.vercel.app/api/health` → `{"ok":true}`, then sign in at `/login` with `admin@shauoor.org` / `[obsolete credential removed; set a unique password]` (change the password immediately in **Administration → Users**).
 
 **Media uploads on Vercel:** the serverless filesystem is read-only, so `/api/upload` stores images/videos (max 4 MB) as inline base64 data URLs in PostgreSQL. On Docker/VPS installs files are written to `public/uploads/`. Set `UPLOAD_MODE=inline` to force inline storage anywhere.
 
@@ -437,9 +439,9 @@ Then reload the ERP — no rebuild or restart is required.
    ```
 2. Open the application in your browser:
    - **Public Website:** `http://localhost:3000/`
-   - **ERP Staff Login:** `http://localhost:3000/login` → `admin@shauoor.org` / `admin123`
-   - **Donor Portal:** `http://localhost:3000/donor/login` → `donor@demo.org` / `donor123`
-   - **Volunteer Portal:** `http://localhost:3000/volunteer/login` → `volunteer@demo.org` / `vol123`
+   - **ERP Staff Login:** `http://localhost:3000/login` → `admin@shauoor.org` / `[obsolete credential removed; set a unique password]`
+   - **Donor Portal:** `http://localhost:3000/donor/login` → `donor@demo.org` / `[obsolete credential removed; set a unique password]`
+   - **Volunteer Portal:** `http://localhost:3000/volunteer/login` → `volunteer@demo.org` / `[obsolete credential removed; set a unique password]`
 
 ---
 

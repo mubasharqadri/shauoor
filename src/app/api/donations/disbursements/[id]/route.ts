@@ -1,3 +1,5 @@
+import { moneyCents,validDate } from "@/lib/financial-validation";
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { disbursementBatches, disbursementLines, vouchers } from "@/db/schema";
@@ -56,7 +58,7 @@ export async function GET(
   }
 }
 
-export async function PATCH(
+async function PATCHHandler(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -64,6 +66,7 @@ export async function PATCH(
   const numId = Number(id);
   const body = await req.json();
 
+  const authCheck=await requireAccess("disbursements",body.action==="cancel"?"cancel":"edit");if("error" in authCheck)return authCheck.error;
   const [existing] = await db
     .select()
     .from(disbursementBatches)
@@ -73,7 +76,9 @@ export async function PATCH(
     return NextResponse.json({ error: "Disbursement batch not found" }, { status: 404 });
   }
 
+  if(existing.status==="cancelled")return NextResponse.json({error:"Cancelled batches cannot be modified."},{status:409});
   if (body.action === "approve") {
+    if(existing.status!=="draft")return NextResponse.json({error:"Only draft batches may be approved."},{status:409});
     const auth = await requireAccess("disbursements", "edit");
     if ("error" in auth) return auth.error;
 
@@ -102,8 +107,8 @@ export async function PATCH(
     const auth = await requireAccess("disbursements", "edit");
     if ("error" in auth) return auth.error;
 
-    if (existing.status === "paid") {
-      return NextResponse.json({ error: "Batch is already paid" }, { status: 400 });
+    if (existing.status !== "approved") {
+      return NextResponse.json({ error: "Only approved, unpaid batches may be paid" }, { status: 400 });
     }
 
     // One implementation for “mark paid”: posts the CPV/BPV voucher and refreshes
@@ -159,6 +164,7 @@ export async function PATCH(
   const auth = await requireAccess("disbursements", "edit");
   if ("error" in auth) return auth.error;
 
+  if(existing.status==="paid")return NextResponse.json({error:"Paid batches cannot be edited. Cancel the linked payment first."},{status:409});
   /* ------------------------------- full edit ------------------------------- *
    * Lets the operator change the batch header and its beneficiary lines, and —
    * the reason this exists — attach or fix the donor / donation-receipt
@@ -190,6 +196,7 @@ export async function PATCH(
           const resolved = await resolveDisbursementLines(rawLines);
           lines = resolved.lines;
           unresolved = resolved.unresolved;
+          if(unresolved.length)throw new Error("Unresolved disbursement references; review all rows.");
         } else {
           lines = await attachLineReferences(
             rawLines.map((line) => ({
@@ -214,7 +221,7 @@ export async function PATCH(
       }
 
       const totalAmount = lines
-        ? lines.reduce((sum, line) => sum + Number(line.paidAmount || 0), 0)
+        ? lines.reduce((sum, line) => sum + moneyCents(line.paidAmount,"Payment amount",true)/100, 0)
         : Number(existing.totalAmount || 0);
 
       const [updated] = await db
@@ -222,7 +229,7 @@ export async function PATCH(
         .set({
           title: body.title ?? existing.title,
           notes: body.notes ?? existing.notes,
-          batchDate: body.batchDate ?? existing.batchDate,
+          batchDate: validDate(body.batchDate ?? existing.batchDate),
           voucherType:
             body.voucherType === undefined
               ? existing.voucherType
@@ -276,7 +283,7 @@ export async function PATCH(
               programName: line.programName || "",
               instrumentNo: line.instrumentNo || "",
               instrumentDate: line.instrumentDate || "",
-              paidAmount: Number(line.paidAmount || 0).toFixed(2),
+              paidAmount: (moneyCents(line.paidAmount,"Payment amount",true)/100).toFixed(2),
               remarks: line.remarks || "",
             }))
           );
@@ -322,7 +329,7 @@ export async function PATCH(
   return NextResponse.json({ row: updated });
 }
 
-export async function DELETE(
+async function DELETEHandler(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -338,6 +345,7 @@ export async function DELETE(
   if (!existing) {
     return NextResponse.json({ error: "Not found" }, { status: 404 });
   }
+  if(existing.status==="paid")return NextResponse.json({error:"Cancel paid batches instead of deleting them."},{status:409});
   const affectedReceipts = await receiptIdsOfBatch(numId);
   await db.delete(disbursementBatches).where(eq(disbursementBatches.id, numId));
   if (existing.voucherId) {
@@ -354,3 +362,7 @@ export async function DELETE(
   });
   return NextResponse.json({ ok: true });
 }
+
+export const PATCH=financialRoute(PATCHHandler);
+
+export const DELETE=financialRoute(DELETEHandler);

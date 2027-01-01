@@ -1205,6 +1205,7 @@ export default function DisbursementsPage() {
         onClose={() => setImportOpen(false)}
         title="Bank portal payment list"
         templateColumns={[
+          { key: "externalRef", label: "Unique bank batch reference (same for all rows; needed for auto-post)" },
           { key: "membershipNo", label: "Membership No (enough on its own)" },
           { key: "receiptNo", label: "Receipt No (optional reference)" },
           { key: "paidAmount", label: "Paid Amount (defaults to receipt total)" },
@@ -1219,6 +1220,7 @@ export default function DisbursementsPage() {
           membershipNo: "DNR-0101",
           receiptNo: "",
           paidAmount: 5000,
+          externalRef:"EXAMPLE-BANK-BATCH",
           programName: "Monthly stipend",
           remarks: "Bank portal 25-Dec",
         }}
@@ -1227,7 +1229,7 @@ export default function DisbursementsPage() {
           key: "postVoucher",
           label: "Post the payment voucher and mark the batch Paid.",
           description:
-            "The file lists money already paid out, so the batch is completed on import and each receipt's month-wise released amount is updated. Untick to import a draft batch and pay it later from the list.",
+            "Provide a unique bank batch reference if the file lists money already paid out, so the batch is completed on import and each receipt's month-wise released amount is updated. Untick to import a draft batch and pay it later from the list.",
           defaultChecked: true,
         }}
         onUpload={async (importRows, options) => {

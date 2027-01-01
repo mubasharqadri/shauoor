@@ -9,7 +9,7 @@ import {
   readSpreadsheetPreview,
   validateSpreadsheetRead,
 } from "@/lib/spreadsheet";
-import { downloadCSV, type ExportColumn } from "@/lib/exports";
+import { downloadImportCSV, type ExportColumn } from "@/lib/exports";
 import {
   Download,
   Loader2,
@@ -240,7 +240,7 @@ export default function DatabaseBulkUploadPage() {
             </div>
             <button
               onClick={() =>
-                downloadCSV(`${target.key}-template`, columns, columns.length ? [sampleRow] : [])
+                downloadImportCSV(`${target.key}-template`, columns, columns.length ? [sampleRow] : [])
               }
               disabled={columns.length === 0}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-300 bg-slate-50 text-xs font-bold hover:bg-slate-100 disabled:opacity-60"
@@ -340,7 +340,7 @@ export default function DatabaseBulkUploadPage() {
                   <p className="text-[10px] text-slate-500 leading-snug flex-1">{template.hint}</p>
                   <button
                     onClick={() =>
-                      downloadCSV(`${key}-template`, template.columns, [template.sampleRow])
+                      downloadImportCSV(`${key}-template`, template.columns, [template.sampleRow])
                     }
                     className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-slate-50 px-2 py-1 text-[11px] font-bold hover:bg-slate-100"
                   >
@@ -375,7 +375,7 @@ export default function DatabaseBulkUploadPage() {
           <div className="flex flex-wrap gap-2">
             <button
               onClick={() =>
-                downloadCSV("vouchers-template", VOUCHER_IMPORT_COLUMNS, [
+                downloadImportCSV("vouchers-template", VOUCHER_IMPORT_COLUMNS, [
                   VOUCHER_IMPORT_SAMPLE,
                   VOUCHER_IMPORT_SAMPLE_CREDIT,
                 ])

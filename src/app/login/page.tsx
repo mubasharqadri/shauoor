@@ -3,20 +3,13 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { HeartHandshake, Lock, ArrowLeft, ShieldCheck } from "lucide-react";
+import { HeartHandshake, Lock, ArrowLeft } from "lucide-react";
 import { fetchApi } from "@/lib/http";
-
-const DEMO_USERS = [
-  { label: "Super Admin", email: "admin@shauoor.org", pass: "admin123" },
-  { label: "Finance & Accounts", email: "accounts@shauoor.org", pass: "acc123" },
-  { label: "HR Manager", email: "hr@shauoor.org", pass: "hr123" },
-  { label: "Field & CRM", email: "field@shauoor.org", pass: "field123" },
-];
 
 export default function ErpLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("admin@shauoor.org");
-  const [password, setPassword] = useState("admin123");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -111,28 +104,7 @@ export default function ErpLoginPage() {
             </button>
           </form>
 
-          <div className="pt-4 border-t border-slate-100 space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 uppercase">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" /> Quick Role Demo Access
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {DEMO_USERS.map((u) => (
-                <button
-                  key={u.email}
-                  type="button"
-                  onClick={() => {
-                    setEmail(u.email);
-                    setPassword(u.pass);
-                    submitLogin(undefined, u.email, u.pass);
-                  }}
-                  className="text-left p-2 rounded-xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/50 transition"
-                >
-                  <div className="text-xs font-bold text-slate-800">{u.label}</div>
-                  <div className="text-[10px] text-slate-500 truncate">{u.email}</div>
-                </button>
-              ))}
-            </div>
-          </div>
+          <p className="text-xs text-slate-500">Use the credentials issued by your administrator.</p>
         </div>
       </div>
     </div>

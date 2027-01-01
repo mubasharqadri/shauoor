@@ -176,6 +176,11 @@ export async function exportExcel(
   URL.revokeObjectURL(url);
 }
 
+export function safeCsvExportCell(value:unknown):string{const text=cellToText(value);return /^[\s]*[=+@-]/.test(text)&&!/^[-+]?\d+(?:\.\d+)?$/.test(text.trim())?"'"+text:text;}
+
+export function importTemplateColumns(columns:ExportColumn[]):ExportColumn[]{return [{key:"exampleRow",label:"Example Row (leave blank for real data)"},...columns];}
+export function downloadImportCSV(filename:string,columns:ExportColumn[],samples:Record<string,unknown>[]):void{downloadCSV(filename,importTemplateColumns(columns),samples.map(row=>({...row,exampleRow:"EXAMPLE"})));}
+export async function downloadImportExcel(filename:string,columns:ExportColumn[],samples:Record<string,unknown>[]):Promise<void>{await exportExcel(filename,importTemplateColumns(columns),samples.map(row=>({...row,exampleRow:"EXAMPLE"})));}
 export function downloadCSV(
   filename: string,
   columns: ExportColumn[],
@@ -183,7 +188,7 @@ export function downloadCSV(
 ): void {
   const grid = [
     columns.map((column) => column.label),
-    ...rows.map((row) => columns.map((column) => cellToText(row[column.key]))),
+    ...rows.map((row) => columns.map((column) => safeCsvExportCell(row[column.key]))),
   ];
   const blob = new Blob([toCsv(grid)], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);
@@ -385,6 +390,24 @@ export function reservePrintWindow(): Window | null {
   }
 }
 
+function renderPrintDocument(w:Window,title:string,css:string,html:string,script?:string,autoPrint=true){
+  const parsed=new DOMParser().parseFromString(html,"text/html");
+  parsed.querySelectorAll("script,iframe,object,embed,link").forEach(node=>node.remove());
+  parsed.body.querySelectorAll("*").forEach(el=>{
+    for(const attr of Array.from(el.attributes))if(/^on/i.test(attr.name))el.removeAttribute(attr.name);
+  });
+  const doc=w.document;
+  doc.documentElement.lang="en";
+  doc.head.replaceChildren();
+  doc.title=title;
+  const style=doc.createElement("style");style.textContent=css;doc.head.append(style);
+  doc.body.replaceChildren(...Array.from(parsed.body.childNodes).map(node=>doc.importNode(node,true)));
+  if(script){const trusted=doc.createElement("script");trusted.textContent=script;doc.body.append(trusted);}
+  if(autoPrint){
+    const ready=Promise.allSettled(Array.from(doc.images).map(img=>img.decode()));
+    void Promise.race([ready,new Promise(resolve=>w.setTimeout(resolve,1500))]).then(()=>w.setTimeout(()=>{if(!w.closed)w.print();},150));
+  }
+}
 function openPrintWindow(
   html: string,
   pageCss: string,
@@ -394,26 +417,9 @@ function openPrintWindow(
   const w = options.target ?? window.open("", "_blank", "width=1024,height=768");
   if (!w) return;
   const autoPrint = options.autoPrint !== false;
-  const trigger = autoPrint
-    ? 'window.addEventListener("load", () => setTimeout(() => window.print(), 300));'
-    : "";
-  w.document.write(`<!DOCTYPE html>
-  <html>
-    <head>
-      <title>Print — Shauoor Welfare Society</title>
-      <style>
-        @page { ${pageCss} }
-        ${PRINT_THEME_CSS}
-        ${extraCss}
-      </style>
-    </head>
-    <body>${html}</body>
-    <script>
-      ${trigger}
-      ${options.script ?? ""}
-    </script>
-  </html>`);
-  w.document.close();
+  renderPrintDocument(w,"Print — Shauoor Welfare Society",`@page { ${pageCss} }
+${PRINT_THEME_CSS}
+${extraCss}`,html,options.script,autoPrint);
 }
 
 /** Page CSS + compact overrides for the smaller A5 leaflet size. */
@@ -612,25 +618,13 @@ export function printThermal(
         )}</span><span style="font-weight:bold;">${escapeHtml(line.value)}</span></div>`
     )
     .join("");
-  w.document.write(`<!DOCTYPE html>
-  <html><head><title>${escapeHtml(title)}</title>
-  <style>
-    @page { size: 80mm auto; margin: 4mm; }
+  renderPrintDocument(w,title,`@page { size: 80mm auto; margin: 4mm; }
     body { font-family: 'Courier New', monospace; width: 72mm; margin: 0 auto; font-size: 11px; color: #000; }
-    hr { border: none; border-top: 1px dashed #000; margin: 8px 0; }
-  </style></head>
-  <body>
+    hr { border: none; border-top: 1px dashed #000; margin: 8px 0; }`,`
     <div style="text-align:center;font-weight:bold;font-size:13px;">SHAUOOR WELFARE SOCIETY</div>
     <div style="text-align:center;font-size:10px;">${escapeHtml(title)}</div>
-    <hr/>
-    ${rowsHtml}
-    <hr/>
-    <div style="text-align:center;font-size:10px;">${escapeHtml(
-      footer || "Thank you for supporting humanity."
-    )}</div>
-    <script>window.onload = () => { setTimeout(() => { window.print(); }, 200); };</script>
-  </body></html>`);
-  w.document.close();
+    <hr/>${rowsHtml}<hr/>
+    <div style="text-align:center;font-size:10px;">${escapeHtml(footer||"Thank you for supporting humanity.")}</div>`);
 }
 
 /** Raw foreign-key field → the row key holding its human-readable name. */
@@ -836,7 +830,7 @@ export function printPersonForm(
           if (!sheet) return;
           var id = Number(sheet.getAttribute("data-record-id"));
           if (window.opener && id) {
-            window.opener.postMessage({ type: "shauoor:print-edit", id: id }, "*");
+            window.opener.postMessage({ type: "shauoor:print-edit", id: id }, ${JSON.stringify(window.location.origin)});
           }
         });
       }

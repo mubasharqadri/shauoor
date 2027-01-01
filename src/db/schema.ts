@@ -1131,3 +1131,25 @@ export const donorImpactLinks = pgTable(
     index("idx_impact_donee").on(t.doneeId),
   ]
 );
+
+// Revocable, short-lived authentication sessions and distributed login throttling.
+export const authSessions = pgTable("auth_sessions", {
+  id: text("id").primaryKey(),
+  kind: text("kind").notNull(),
+  subjectId: integer("subject_id").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, t => [index("auth_sessions_expiry_idx").on(t.expiresAt)]);
+export const authAttempts = pgTable("auth_attempts", {
+  key: text("key").primaryKey(),
+  hits: integer("hits").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, t => [index("auth_attempts_expiry_idx").on(t.expiresAt)]);
+export const financialImportRefs=pgTable("financial_import_refs",{
+  id:serial("id").primaryKey(),
+  kind:text("kind").notNull(),
+  externalRef:text("external_ref").notNull(),
+  fingerprint:text("fingerprint").notNull(),
+  localId:integer("local_id").notNull(),
+  localNo:text("local_no").notNull(),
+  createdAt:timestamp("created_at",{withTimezone:true}).defaultNow().notNull(),
+},t=>[uniqueIndex("financial_import_refs_key_uq").on(t.kind,t.externalRef)]);

@@ -77,7 +77,7 @@ export async function GET(req: NextRequest) {
       buildListResult(rows, Number(totalRows[0]?.value ?? 0), params)
     );
   } catch (err) {
-    console.error("GET leaves error:", err);
+    console.error("GET leaves error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch records.") },
       { status: 500 }

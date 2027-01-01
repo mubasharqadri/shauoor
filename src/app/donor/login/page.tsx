@@ -8,8 +8,8 @@ import { HeartHandshake, ArrowLeft, Lock } from "lucide-react";
 
 export default function DonorLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("donor@demo.org");
-  const [password, setPassword] = useState("donor123");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -98,7 +98,7 @@ export default function DonorLoginPage() {
           </form>
 
           <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-950">
-            <strong>Demo Credentials:</strong> <code>donor@demo.org</code> / <code>donor123</code>
+            Use the portal credentials issued by the foundation.
           </div>
         </div>
       </div>

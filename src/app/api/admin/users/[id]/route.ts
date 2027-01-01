@@ -1,6 +1,8 @@
+import { getSessionUser } from "@/lib/access";
+import { NextRequest,NextResponse } from "next/server";
 import { users } from "@/db/schema";
 import { createCrudItemHandlers } from "@/lib/crud";
-import { hashPassword } from "@/lib/crypto";
+import { hashPassword, validateNewPassword } from "@/lib/crypto";
 
 const h = createCrudItemHandlers({
   table: users,
@@ -11,10 +13,13 @@ const h = createCrudItemHandlers({
     delete copy.passwordHash;
     return copy;
   },
-  beforeUpdate: async (_id, b) => {
+  beforeUpdate: async (id, b) => {
+    const current=await getSessionUser();
+    if(id===current?.userId && (b.active===false || ("roleId" in b&&Number(b.roleId)!==current.roleId)))throw new Error("Do not deactivate or change your own administrator role.");
     const copy: Record<string, unknown> = { ...b };
+    delete copy.passwordHash;
     if (copy.password) {
-      copy.passwordHash = hashPassword(String(copy.password));
+      copy.passwordHash = hashPassword(validateNewPassword(copy.password));
     }
     delete copy.password;
     if (copy.email) copy.email = String(copy.email).trim().toLowerCase();
@@ -24,4 +29,4 @@ const h = createCrudItemHandlers({
 });
 export const GET = h.GET;
 export const PATCH = h.PATCH;
-export const DELETE = h.DELETE;
+export async function DELETE(req:NextRequest,ctx:{params:Promise<{id:string}>}){const current=await getSessionUser();if(current?.userId===Number((await ctx.params).id))return NextResponse.json({error:"Cannot delete your own account."},{status:409});return h.DELETE(req,ctx);}

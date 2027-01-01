@@ -6,9 +6,11 @@ import { eq } from "drizzle-orm";
 import {
   hashPassword,
   passwordNeedsRehash,
-  signErpToken,
+  isLegacyDemoPassword,
   verifyPassword,
 } from "@/lib/crypto";
+import { checkLoginBudget, clearLoginBudget, authCookie, issueErpSession, loginInput } from "@/lib/auth-store";
+import { jwtSecret } from "@/lib/jwt";
 import { ERP_COOKIE_NAME } from "@/lib/access";
 import { logAudit } from "@/lib/audit";
 import { toUserMessage } from "@/lib/api-errors";
@@ -28,15 +30,20 @@ async function POSTHandler(req: NextRequest) {
   }
 
   try {
-    await ensureSeeded();
-    const { email, password } = await req.json();
-    if (!email || !password) {
+    jwtSecret();
+    const raw = await req.json().catch(()=>null);
+    const input = loginInput(raw?.email,raw?.password);
+    if (!input) {
       return NextResponse.json(
         { error: "Email and password are required." },
         { status: 400 }
       );
     }
 
+    await ensureSeeded();
+    const {email,password}=input;
+    const budget=await checkLoginBudget(req,"erp",email);
+    if(!budget.allowed)return NextResponse.json({error:"Too many sign-in attempts. Try again in 15 minutes."},{status:429,headers:{"Retry-After":"900"}});
     const [userRow] = await db
       .select({
         id: users.id,
@@ -53,7 +60,7 @@ async function POSTHandler(req: NextRequest) {
       .where(eq(users.email, String(email).trim().toLowerCase()))
       .limit(1);
 
-    if (!userRow || !verifyPassword(password, userRow.passwordHash)) {
+    if (!userRow || isLegacyDemoPassword(password) || !verifyPassword(password, userRow.passwordHash)) {
       return NextResponse.json(
         { error: "Invalid email or password." },
         { status: 401 }
@@ -67,14 +74,13 @@ async function POSTHandler(req: NextRequest) {
       );
     }
 
+    const newHash=passwordNeedsRehash(userRow.passwordHash)?hashPassword(password):userRow.passwordHash;
     await db
       .update(users)
       .set({
         lastLogin: new Date(),
         // Silently upgrade legacy unsalted digests to a salted scrypt hash.
-        ...(passwordNeedsRehash(userRow.passwordHash)
-          ? { passwordHash: hashPassword(String(password)) }
-          : {}),
+        passwordHash:newHash,
       })
       .where(eq(users.id, userRow.id));
 
@@ -87,7 +93,8 @@ async function POSTHandler(req: NextRequest) {
       permissions: userRow.permissions || [],
     };
 
-    const token = await signErpToken(payload);
+    const token = await issueErpSession(payload,newHash);
+    await clearLoginBudget(budget.accountKey);
 
     await logAudit({
       userId: userRow.id,
@@ -99,15 +106,10 @@ async function POSTHandler(req: NextRequest) {
     });
 
     const res = NextResponse.json({ user: payload });
-    res.cookies.set(ERP_COOKIE_NAME, token, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24 * 7,
-    });
+    res.cookies.set(ERP_COOKIE_NAME, token, authCookie());
     return res;
   } catch (err) {
-    console.error("Login error:", err);
+    console.error("ERP sign-in failed");
     return NextResponse.json(
       { error: toUserMessage(err, "Sign in failed. Please try again.") },
       { status: 500 }

@@ -66,13 +66,17 @@ export async function POST(req: NextRequest) {
     const target = String(body?.target ?? "");
     const rows: Record<string, unknown>[] = Array.isArray(body?.rows) ? body.rows : [];
 
-    const definition = TABLE_REGISTRY[target];
+    const definition = Object.hasOwn(TABLE_REGISTRY,target)?TABLE_REGISTRY[target]:undefined;
     if (!definition || !(TARGET_KEYS as readonly string[]).includes(target)) {
       return NextResponse.json(
         { error: `Unknown import target "${target}".` },
         { status: 400 }
       );
     }
+    const moduleAuth=await requireAccess(definition.module,"create");
+    if("error" in moduleAuth)return moduleAuth.error;
+    const importAuth=await requireAccess(definition.module,"import");
+    if("error" in importAuth)return importAuth.error;
     if (rows.length === 0) {
       return NextResponse.json(
         { error: "Target table and non-empty rows array are required." },
@@ -182,7 +186,7 @@ export async function POST(req: NextRequest) {
     });
 
     return NextResponse.json(
-      { rows: inserted, count: inserted.length, columns: columns.map((c) => c.key) },
+      { rows: inserted.map(r=>Object.fromEntries(Object.entries(r).filter(([k])=>!columns.some(c=>c.key===k&&c.sensitive)))), count: inserted.length, columns: columns.filter(c=>!c.sensitive).map((c) => c.key) },
       { status: 201 }
     );
   } catch (err) {

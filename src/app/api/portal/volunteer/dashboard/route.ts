@@ -9,7 +9,7 @@ import {
   missionResults,
   cities,
 } from "@/db/schema";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, and } from "drizzle-orm";
 import { logAudit } from "@/lib/audit";
 import { apiRoute } from "@/lib/route-handler";
 
@@ -100,6 +100,8 @@ async function POSTHandler(req: NextRequest) {
     return NextResponse.json({ error: "Mission is required." }, { status: 400 });
   }
 
+  const [assignment]=await db.select({id:missionAssignments.id}).from(missionAssignments).where(and(eq(missionAssignments.missionId,missionId),eq(missionAssignments.volunteerId,session.id))).limit(1);
+  if(!assignment)return NextResponse.json({error:"You are not assigned to this mission."},{status:403});
   const [created] = await db
     .insert(missionResults)
     .values({
@@ -108,7 +110,7 @@ async function POSTHandler(req: NextRequest) {
       outcome: body.outcome || "success",
       feedback: body.feedback || "",
       location: body.location || "",
-      shareOnWebsite: Boolean(body.shareOnWebsite ?? true),
+      shareOnWebsite: false,
       mediaUrls: Array.isArray(body.mediaUrls) ? body.mediaUrls : [],
     })
     .returning();

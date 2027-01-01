@@ -171,7 +171,7 @@ export async function GET(req: NextRequest) {
       customTypes,
     });
   } catch (err) {
-    console.error("GET missions error:", err);
+    console.error("GET missions error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch field missions.") },
       { status: 500 }
@@ -243,7 +243,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ row: created }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to create mission";
+    const msg = toUserMessage(err,"Failed to create mission");
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }

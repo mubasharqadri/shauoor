@@ -1,3 +1,6 @@
+import { normalizeImportRef,importFingerprint,priorImport,saveImport } from "@/lib/import-reference";
+import { moneyCents,validDate,today } from "@/lib/financial-validation";
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -35,11 +38,11 @@ import {
  * unique index on batch_no plus the retry in POST guarantees no duplicates
  * even when two users generate a batch at the same moment.
  */
-async function nextBatchNo(): Promise<string> {
-  const prefix = `DISB-${new Date().getFullYear()}-`;
+async function nextBatchNo(date=today()): Promise<string> {
+  const prefix = `DISB-${validDate(date).slice(0,4)}-`;
   const [row] = await db
     .select({
-      maxSeq: sql<string | null>`max(nullif(regexp_replace(${disbursementBatches.batchNo}, '^.*-', ''), '')::int)`,
+      maxSeq: sql<string | null>`max(case when ${disbursementBatches.batchNo} ~ ${'^'+prefix+'[0-9]{1,9}$'} then substring(${disbursementBatches.batchNo} from ${prefix.length+1}::int)::int end)`,
     })
     .from(disbursementBatches)
     .where(like(disbursementBatches.batchNo, `${prefix}%`));
@@ -174,7 +177,7 @@ export async function GET(req: NextRequest) {
     const result = buildListResult(enriched, Number(totalRows[0]?.value ?? 0), params);
     return NextResponse.json({ ...result, months });
   } catch (err) {
-    console.error("GET disbursements error:", err);
+    console.error("GET disbursements error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch disbursement batches.") },
       { status: 500 }
@@ -188,6 +191,7 @@ export async function GET(req: NextRequest) {
  */
 async function insertBatch(input: {
   title: string;
+  batchNo?:string;
   batchDate: string;
   voucherType: string;
   costCenterId: number | null;
@@ -220,12 +224,14 @@ async function insertBatch(input: {
     return {
       ...line,
       monthKey: month?.monthKey ?? "",
-      paidAmount: Number(line.paidAmount || 0) || (month?.remaining ?? 0),
+      paidAmount: moneyCents(line.paidAmount??month?.remaining??0,"Payment amount",true)/100,
     };
   });
 
   const totalAmount = lines.reduce((sum, line) => sum + Number(line.paidAmount || 0), 0);
-  const batchNo = await nextBatchNo();
+  if(!lines.length||lines.length>2000)throw new Error("A batch needs 1–2,000 payment lines.");
+  validDate(input.batchDate,"Batch date");
+  const batchNo = input.batchNo||await nextBatchNo(input.batchDate);
 
   const [created] = await db
     .insert(disbursementBatches)
@@ -270,7 +276,7 @@ async function insertBatch(input: {
   return { created, totalAmount };
 }
 
-export async function POST(req: NextRequest) {
+async function POSTHandler(req: NextRequest) {
   const auth = await requireAccess("disbursements", "create");
   if ("error" in auth) return auth.error;
 
@@ -286,7 +292,8 @@ export async function POST(req: NextRequest) {
       const importAuth = await requireAccess("disbursements", "import");
       if ("error" in importAuth) return importAuth.error;
 
-      const rawRows = body.importRows as DisbursementLineInput[];
+      const rawRows = body.importRows as (DisbursementLineInput & {externalRef?:unknown})[];
+      if(rawRows.length>2000)throw new Error("Maximum 2,000 disbursement rows per upload.");
       if (rawRows.length === 0) {
         return NextResponse.json(
           { error: "No rows found in the uploaded file." },
@@ -294,7 +301,13 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const ref=String(body.externalRef||rawRows[0]?.externalRef||"").trim();
+      const externalRef=ref?normalizeImportRef(ref):"";
+      if(externalRef&&rawRows.some(r=>r.externalRef&&normalizeImportRef(r.externalRef)!==externalRef))throw new Error("Use the same batch externalRef on every row.");
+      const fingerprint=importFingerprint({rows:rawRows,batchDate:body.batchDate??"",voucherType:body.voucherType??"",costCenterId:body.costCenterId??""});
+      if(externalRef){const previous=await priorImport("disbursement",externalRef,fingerprint);if(previous)return NextResponse.json({count:0,duplicate:true,voucherNo:previous.localNo,warning:"Batch already imported."});}
       const resolved = await resolveDisbursementLines(rawRows);
+      if(resolved.unresolved.length)throw new Error("Unresolved bank-list references: "+resolved.unresolved.slice(0,5).map(r=>r.reason).join("; "));
       if (resolved.lines.length === 0) {
         return NextResponse.json(
           {
@@ -307,7 +320,7 @@ export async function POST(req: NextRequest) {
       }
 
       const batchDate =
-        String(body.batchDate || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
+        String(body.batchDate || "").slice(0, 10) || today();
       const { created, totalAmount } = await insertBatch({
         title: String(body.title || `Bank portal payment ${batchDate}`),
         batchDate,
@@ -328,9 +341,9 @@ export async function POST(req: NextRequest) {
       // Completing the batch posts a payment voucher, so it needs the same right
       // as the “Mark paid” action — an import-only role still gets a draft batch.
       const mayPay = hasPermission(importAuth.user.permissions, "disbursements", "edit");
-      const completeOnImport = body.postVoucher !== false && mayPay;
+      const completeOnImport = body.postVoucher !== false && mayPay && !!externalRef;
       let row = created;
-      let warning = body.postVoucher !== false && !mayPay
+      let warning = body.postVoucher !== false && !externalRef ? "Draft only: provide a unique bank batch externalRef for automatic posting." : body.postVoucher !== false && !mayPay
         ? "Imported as a draft batch: your role cannot post payment vouchers (needs disbursements.edit)."
         : "";
       let voucherNo = "";
@@ -360,6 +373,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
+      if(externalRef)await saveImport("disbursement",externalRef,fingerprint,created.id,row.voucherNo||row.batchNo);
       await logAudit({
         userId: importAuth.user.userId,
         userName: importAuth.user.fullName,
@@ -413,65 +427,13 @@ export async function POST(req: NextRequest) {
       inputLines = resolved.lines;
     }
 
-    // Place every line on its receipt's schedule month (the earliest month with
-    // money left unless the operator picked one) before totals are computed.
-    const scheduleMap = await receiptSchedules(
-      inputLines.map((line: DisbursementLineInput) => Number(line.receiptId ?? 0))
-    );
-    inputLines = inputLines.map((line: DisbursementLineInput & { monthKey?: string }) => {
-      const month = line.receiptId
-        ? pickMonth(scheduleMap.get(Number(line.receiptId)), line.monthKey)
-        : null;
-      return {
-        ...line,
-        monthKey: month?.monthKey ?? "",
-        paidAmount: Number(line.paidAmount || 0) || (month?.remaining ?? 0),
-      };
+    const batchDate=validDate(body.batchDate||today(),"Batch date");
+    const {created,totalAmount}=await insertBatch({
+      title:String(body.title||"Disbursement "+batchDate),batchNo:body.batchNo?String(body.batchNo):undefined,
+      batchDate,voucherType:body.voucherType==="BPV"?"BPV":"CPV",costCenterId:body.costCenterId?Number(body.costCenterId):null,
+      notes:String(body.notes||""),lines:inputLines,createdBy:auth.user.fullName
     });
-
-    const totalAmount = inputLines.reduce(
-      (s: number, l: { paidAmount: number }) => s + Number(l.paidAmount || 0),
-      0
-    );
-
-    const batchNo = body.batchNo || (await nextBatchNo());
-    const [created] = await db
-      .insert(disbursementBatches)
-      .values({
-        batchNo,
-        title: body.title || `Disbursement ${batchNo}`,
-        batchDate: body.batchDate || new Date().toISOString().slice(0, 10),
-        costCenterId: body.costCenterId ? Number(body.costCenterId) : null,
-        voucherType: body.voucherType === "BPV" ? "BPV" : "CPV",
-        totalAmount: totalAmount.toFixed(2),
-        notes: body.notes || "",
-        status: "draft",
-        generatedBy: auth.user.fullName,
-        generatedAt: new Date(),
-      })
-      .returning();
-
-    for (const l of inputLines) {
-      await db.insert(disbursementLines).values({
-        batchId: created.id,
-        receiptId: l.receiptId ? Number(l.receiptId) : null,
-        monthKey: l.monthKey || "",
-        receiptNo: l.receiptNo || "",
-        receiptSerial: Number(l.receiptSerial || 1),
-        receiptDate: l.receiptDate || "",
-        donorId: l.donorId ? Number(l.donorId) : null,
-        donorName: l.donorName || "",
-        doneeId: l.doneeId ? Number(l.doneeId) : null,
-        doneeName: l.doneeName || "",
-        doneeCategory: l.doneeCategory || "",
-        costCenterId: l.costCenterId ? Number(l.costCenterId) : null,
-        programName: l.programName || "",
-        instrumentNo: l.instrumentNo || "",
-        instrumentDate: l.instrumentDate || "",
-        paidAmount: Number(l.paidAmount || 0).toFixed(2),
-        remarks: l.remarks || "",
-      });
-    }
+    const batchNo=created.batchNo;
 
     await logAudit({
       userId: auth.user.userId,
@@ -485,7 +447,8 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ row: created }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to create batch";
-    return NextResponse.json({ error: msg }, { status: 400 });
+    return NextResponse.json({ error: toUserMessage(err,"Failed to create batch") }, { status: 400 });
   }
 }
+
+export const POST=financialRoute(POSTHandler);

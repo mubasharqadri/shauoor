@@ -106,7 +106,7 @@ export async function GET(req: NextRequest) {
       buildListResult(enriched, Number(totalRows[0]?.value ?? 0), params)
     );
   } catch (err) {
-    console.error("GET salary runs error:", err);
+    console.error("GET salary runs error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch payroll runs.") },
       { status: 500 }

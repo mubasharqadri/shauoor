@@ -3,11 +3,13 @@ import { db } from "@/db";
 import { nadraRecords } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { getSessionUser } from "@/lib/access";
+import { hasPermission } from "@/lib/permissions";
 
 export async function POST(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  if(!["donors","donees","employees"].some(m=>hasPermission(user.permissions,m,"create")||hasPermission(user.permissions,m,"edit")))return NextResponse.json({error:"Permission denied"},{status:403});
   const { cnic } = await req.json();
   const clean = String(cnic || "").trim();
   if (!clean) {
@@ -22,8 +24,9 @@ export async function POST(req: NextRequest) {
 
   if (record) {
     return NextResponse.json({
-      verified: true,
-      source: "NADRA Verisys (Simulated DB)",
+      verified: false,
+      formatValid: true,
+      source: "Local simulated record — not live NADRA verification",
       record,
     });
   }
@@ -38,8 +41,9 @@ export async function POST(req: NextRequest) {
   }
 
   return NextResponse.json({
-    verified: true,
-    source: "NADRA Verisys Format & Checksum Verified",
+    verified: false,
+    formatValid: true,
+    source: "CNIC format only — no live NADRA verification",
     record: null,
   });
 }

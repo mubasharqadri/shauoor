@@ -242,7 +242,7 @@ export function createCrudHandlers(config: CrudConfig) {
 
       return NextResponse.json(buildListResult(rows, total, params));
     } catch (err) {
-      console.error(`GET ${config.module} error:`, err);
+      console.error(`GET ${config.module} error:`);
       return NextResponse.json(
         { error: toUserMessage(err, `Failed to fetch ${config.label} records.`) },
         { status: 500 }
@@ -263,6 +263,8 @@ export function createCrudHandlers(config: CrudConfig) {
       const auth = await requireAccess(config.module, "import");
       if ("error" in auth) return auth.error;
 
+      const createAuth=await requireAccess(config.module,"create");
+      if("error" in createAuth)return createAuth.error;
       const importRows = body.importRows as Record<string, unknown>[];
       if (importRows.length === 0) {
         return NextResponse.json(
@@ -313,7 +315,7 @@ export function createCrudHandlers(config: CrudConfig) {
         });
 
         return NextResponse.json(
-          { rows: inserted, count: inserted.length },
+          { rows: config.sanitizeRow ? inserted.map(config.sanitizeRow) : inserted, count: inserted.length },
           { status: 201 }
         );
       } catch (err) {
