@@ -399,7 +399,7 @@ export default function SalariesPage() {
   return (
     <ErpShell
       title="Salaries & Payroll"
-      subtitle="Posted payroll runs, employee salary slips, A4 landscape payment lists & Pakistan Finance Act 2024-25 tax slabs"
+      subtitle="Posted payroll runs, employee salary slips, A4 landscape payment lists & configured fiscal-year income tax slabs"
       actions={
         <div className="flex gap-2">
           <button
@@ -421,7 +421,7 @@ export default function SalariesPage() {
         {showSlabs && (
           <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
             <h2 className="text-sm font-bold text-slate-900">
-              Pakistan Income Tax Slabs (Finance Act 2024-25 · Editable In-Place)
+              Pakistan Income Tax Slabs (Configured Fiscal Years · Editable In-Place)
             </h2>
             <div className="overflow-x-auto">
               <table className="w-full text-xs text-left">
