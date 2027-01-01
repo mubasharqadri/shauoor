@@ -3,16 +3,20 @@ import { db } from "@/db";
 import { ensureSeeded } from "@/db/seed";
 import { volunteers } from "@/db/schema";
 import { eq } from "drizzle-orm";
-import { hashPassword } from "@/lib/crypto";
-import { VOLUNTEER_COOKIE_NAME, signPortalToken } from "@/lib/portalAuth";
+import { hashPassword, validateNewPassword } from "@/lib/crypto";
+import { VOLUNTEER_COOKIE_NAME } from "@/lib/portalAuth";
+import { authCookie, checkLoginBudget, issuePortalSession } from "@/lib/auth-store";
+import { jwtSecret } from "@/lib/jwt";
+import { toUserMessage } from "@/lib/api-errors";
 import { logAudit } from "@/lib/audit";
 
 export async function POST(req: NextRequest) {
   try {
+    jwtSecret();
     await ensureSeeded();
     const body = await req.json();
     const email = String(body.email || "").trim().toLowerCase();
-    const password = String(body.password || "");
+    const password = validateNewPassword(body.password);
     const fullName = String(body.fullName || "").trim();
 
     if (!email || !password || !fullName) {
@@ -22,6 +26,9 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if(email.length>254||!email.includes("@")||fullName.length>200)return NextResponse.json({error:"Invalid email or name."},{status:400});
+    const budget=await checkLoginBudget(req,"register",email);
+    if(!budget.allowed)return NextResponse.json({error:"Too many registration attempts. Try again later."},{status:429});
     const [existing] = await db
       .select()
       .from(volunteers)
@@ -49,12 +56,12 @@ export async function POST(req: NextRequest) {
       })
       .returning();
 
-    const token = await signPortalToken({
+    const token = await issuePortalSession({
       portalType: "volunteer",
       id: created.id,
       email: created.email,
       name: created.fullName,
-    });
+    },created.passwordHash);
 
     await logAudit({
       userName: created.fullName,
@@ -73,15 +80,10 @@ export async function POST(req: NextRequest) {
       },
     }, { status: 201 });
 
-    res.cookies.set(VOLUNTEER_COOKIE_NAME, token, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 60 * 24 * 7,
-    });
+    res.cookies.set(VOLUNTEER_COOKIE_NAME, token, authCookie());
     return res;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Registration failed";
+    const msg = toUserMessage(err,"Registration failed");
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }

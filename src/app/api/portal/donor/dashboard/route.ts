@@ -67,13 +67,14 @@ async function GETHandler() {
       doneeId: donationDistributions.doneeId,
       doneeName: donees.name,
       doneeCategory: donees.category,
-      doneePhoto: donees.pictureUrl,
+
       fundName: costCenters.name,
     })
     .from(donationDistributions)
     .leftJoin(donees, eq(donationDistributions.doneeId, donees.id))
     .leftJoin(costCenters, eq(donationDistributions.costCenterId, costCenters.id))
-    .where(eq(donationDistributions.donorId, donor.id))
+    .innerJoin(donationReceipts,eq(donationDistributions.receiptId,donationReceipts.id))
+    .where(and(eq(donationDistributions.donorId, donor.id),ne(donationReceipts.status,"cancelled")))
     .orderBy(desc(donationDistributions.monthKey), desc(donationDistributions.id))
     .limit(500);
 
@@ -83,7 +84,7 @@ async function GETHandler() {
 
   const supportedDonees =
     doneeIds.length > 0
-      ? await db.select().from(donees).where(inArray(donees.id, doneeIds))
+      ? await db.select({id:donees.id,name:donees.name,category:donees.category,familyMembers:donees.familyMembers}).from(donees).where(inArray(donees.id, doneeIds))
       : [];
 
   const impactLinks = await db
@@ -101,13 +102,6 @@ async function GETHandler() {
     .leftJoin(mediaAssets, eq(donorImpactLinks.mediaAssetId, mediaAssets.id))
     .where(eq(donorImpactLinks.donorId, donor.id));
 
-  const doneeMedia =
-    doneeIds.length > 0
-      ? await db
-          .select()
-          .from(mediaAssets)
-          .where(inArray(mediaAssets.linkId, doneeIds))
-      : [];
 
   return NextResponse.json({
     donor: {
@@ -131,15 +125,7 @@ async function GETHandler() {
     receipts: activeReceipts,
     distributions: dists,
     supportedDonees,
-    impactMedia: [...impactLinks, ...doneeMedia.map((m) => ({
-      id: `m-${m.id}`,
-      note: m.caption,
-      doneeName: m.linkLabel,
-      mediaTitle: m.title,
-      mediaUrl: m.url,
-      mediaType: m.mediaType,
-      caption: m.caption,
-    }))],
+    impactMedia: impactLinks,
   });
 }
 

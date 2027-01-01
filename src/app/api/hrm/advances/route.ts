@@ -1,3 +1,5 @@
+import { moneyCents,validMonth } from "@/lib/financial-validation";
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { employeeAdvances, employees, attendanceLogs } from "@/db/schema";
@@ -83,7 +85,7 @@ export async function GET(req: NextRequest) {
       buildListResult(rows, Number(totalRows[0]?.value ?? 0), params)
     );
   } catch (err) {
-    console.error("GET advances error:", err);
+    console.error("GET advances error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch records.") },
       { status: 500 }
@@ -92,15 +94,15 @@ export async function GET(req: NextRequest) {
 }
 
 
-export async function POST(req: NextRequest) {
+async function POSTHandler(req: NextRequest) {
   const auth = await requireAccess("advances", "create");
   if ("error" in auth) return auth.error;
 
   try {
     const body = await req.json();
     const empId = Number(body.employeeId);
-    const amount = Number(body.amount || 0);
-    const monthKey = body.monthKey || new Date().toISOString().slice(0, 7);
+    const amount = moneyCents(body.amount,"Advance amount",true)/100;
+    const monthKey = validMonth(body.monthKey || new Date().toISOString().slice(0, 7));
 
     const [emp] = await db.select().from(employees).where(eq(employees.id, empId)).limit(1);
     if (!emp) {
@@ -175,7 +177,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ row: created }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to create advance";
+    const msg = toUserMessage(err,"Failed to create advance");
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }
+
+export const POST=financialRoute(POSTHandler);

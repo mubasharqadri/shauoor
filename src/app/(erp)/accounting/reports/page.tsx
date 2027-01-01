@@ -17,8 +17,9 @@ const TABS = [
 
 export default function FinancialStatementsPage() {
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("tb");
-  const [from, setFrom] = useState("2025-01-01");
-  const [to, setTo] = useState("2026-12-31");
+  const year = new Date().getFullYear();
+  const [from, setFrom] = useState(`${year - 1}-01-01`);
+  const [to, setTo] = useState(`${year}-12-31`);
 
   const { data, isLoading } = useQuery({
     queryKey: ["financial-statements", from, to],

@@ -35,7 +35,7 @@ async function GETHandler(
       maxHelpers: missions.maxHelpers,
       shareOnWebsite: missions.shareOnWebsite,
       description: missions.description,
-      notes: missions.notes,
+
       cityName: cities.name,
     })
     .from(missions)
@@ -87,7 +87,7 @@ async function GETHandler(
 
   return NextResponse.json({
     mission,
-    team,
+    team:team.map(({id,volunteerName,volunteerType,city})=>({id,volunteerName,volunteerType,city})),
     results,
     volunteerSession: volSession,
     alreadyJoined,

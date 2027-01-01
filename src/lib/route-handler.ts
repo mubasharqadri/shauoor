@@ -25,7 +25,7 @@ export function apiRoute<A extends unknown[]>(
       if (err instanceof DatabaseNotConfiguredError) {
         return NextResponse.json({ error: err.message }, { status: 503 });
       }
-      console.error(`API error [${fallback}]:`, err);
+      console.error(`API error [${fallback}]:`);
       return NextResponse.json({ error: toUserMessage(err, fallback) }, { status: 500 });
     }
   };

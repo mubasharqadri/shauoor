@@ -1,3 +1,5 @@
+import { normalizeImportRef,importFingerprint,priorImport,saveImport } from "@/lib/import-reference";
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -145,7 +147,7 @@ export async function GET(req: NextRequest) {
       buildListResult(enriched, Number(totalRows[0]?.value ?? 0), params)
     );
   } catch (err) {
-    console.error("GET vouchers error:", err);
+    console.error("GET vouchers error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch vouchers.") },
       { status: 500 }
@@ -153,7 +155,7 @@ export async function GET(req: NextRequest) {
   }
 }
 
-export async function POST(req: NextRequest) {
+async function POSTHandler(req: NextRequest) {
   const body = await req.json();
 
   // --------------------------------------------------------------------- //
@@ -169,7 +171,9 @@ export async function POST(req: NextRequest) {
     if ("error" in auth) return auth.error;
 
     try {
+      const createAuth=await requireAccess("vouchers","create");if("error" in createAuth)return createAuth.error;
       const importRows = body.importRows as Array<Record<string, unknown>>;
+      if(importRows.length>2500)throw new Error("Maximum 2,500 voucher lines per upload.");
       if (importRows.length === 0) {
         return NextResponse.json({ error: "No rows found in the uploaded file." }, { status: 400 });
       }
@@ -218,12 +222,7 @@ export async function POST(req: NextRequest) {
       const groups = new Map<string, Array<Record<string, unknown>>>();
       importRows.forEach((row) => {
         const explicit = String(row.voucherNo ?? "").trim();
-        // Blank numbers: lines of one voucher share date + type + narration.
-        const key = explicit
-          ? `NO:${explicit}`
-          : `AUTO:${String(row.voucherDate ?? "")}|${String(row.voucherType ?? "JV")}|${String(
-              row.narration ?? ""
-            )}`;
+        const key = normalizeImportRef(row.externalRef || explicit);
         const list = groups.get(key) ?? [];
         list.push(row);
         groups.set(key, list);
@@ -231,17 +230,22 @@ export async function POST(req: NextRequest) {
 
       const createdList: Array<{ id: number; voucherNo: string; voucherType: string }> = [];
       const skipped: Array<{ voucherNo: string; reason: string }> = [];
+      let duplicates=0;
 
-      for (const [, rows] of groups.entries()) {
+      for (const [externalRef, rows] of groups.entries()) {
         const first = rows[0];
         const explicitNo = String(first.voucherNo ?? "").trim();
         const voucherType = String(first.voucherType || "JV").trim().toUpperCase();
 
         try {
+          for(const f of ["voucherNo","voucherDate","voucherType","narration"])if(rows.some(r=>String(r[f]??"")!==String(first[f]??"")))throw new Error("Conflicting "+f+" within one voucher.");
+          const fingerprint=importFingerprint(rows);
+          const previous=await priorImport("voucher",externalRef,fingerprint);
+          if(previous){duplicates++;skipped.push({voucherNo:previous.localNo,reason:"Already imported"});continue;}
           const vLines = rows.map((row) => ({
             accountId: resolveAccount(row),
-            debit: Number(row.debit || 0),
-            credit: Number(row.credit || 0),
+            debit: Number(row.debit ?? 0),
+            credit: Number(row.credit ?? 0),
             narration: String(
               row.lineNarration || row.lineNarrationText || row.narration || first.narration || ""
             ),
@@ -260,6 +264,7 @@ export async function POST(req: NextRequest) {
             lines: vLines,
           });
 
+          await saveImport("voucher",externalRef,fingerprint,voucher.id,voucher.voucherNo);
           createdList.push({
             id: voucher.id,
             voucherNo: voucher.voucherNo,
@@ -268,12 +273,12 @@ export async function POST(req: NextRequest) {
         } catch (err) {
           skipped.push({
             voucherNo: explicitNo || `${voucherType} (${String(first.voucherDate ?? "")})`,
-            reason: err instanceof Error ? err.message : "Invalid voucher",
+            reason: toUserMessage(err,"Invalid voucher"),
           });
         }
       }
 
-      if (createdList.length === 0) {
+      if (createdList.length === 0 && !duplicates) {
         return NextResponse.json(
           {
             error:
@@ -297,10 +302,9 @@ export async function POST(req: NextRequest) {
         }`,
       });
 
-      return NextResponse.json({ rows: createdList, skipped }, { status: 201 });
+      return NextResponse.json({ rows: createdList, skipped, duplicates }, { status: 201 });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Voucher import failed";
-      return NextResponse.json({ error: msg }, { status: 400 });
+      return NextResponse.json({ error: toUserMessage(err,"Voucher could not be posted.") }, { status: 400 });
     }
   }
 
@@ -328,7 +332,8 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ row: v }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to post voucher";
-    return NextResponse.json({ error: msg }, { status: 400 });
+    return NextResponse.json({ error: toUserMessage(err,"Voucher could not be posted.") }, { status: 400 });
   }
 }
+
+export const POST=financialRoute(POSTHandler);

@@ -8,6 +8,8 @@ import {
   donees,
 } from "@/db/schema";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { toUserMessage } from "./api-errors";
+import { moneyCents } from "./financial-validation";
 import { createVoucher, findAccountByCode } from "@/lib/posting";
 import { resolveDonorsByReference } from "@/lib/receipts";
 
@@ -124,7 +126,8 @@ export async function receiptSchedules(
     };
     month.remaining = Number((month.amount - month.disbursedAmount).toFixed(2));
     const list = result.get(row.receiptId) ?? [];
-    list.push(month);
+    const previous=list.find(m=>m.monthKey===month.monthKey);
+    if(previous){previous.amount=Number((previous.amount+month.amount).toFixed(2));previous.disbursedAmount=Number((previous.disbursedAmount+month.disbursedAmount).toFixed(2));previous.remaining=Number((previous.amount-previous.disbursedAmount).toFixed(2));}else list.push(month);
     result.set(row.receiptId, list);
   }
 
@@ -143,9 +146,9 @@ export function pickMonth(
   const wanted = String(requested ?? "").slice(0, 7);
   if (wanted) {
     const exact = schedule.find((month) => month.monthKey === wanted);
-    if (exact) return exact;
+    return exact??null;
   }
-  return schedule.find((month) => month.remaining > 0) ?? schedule[schedule.length - 1];
+  return schedule.find((month) => month.remaining > 0) ?? null;
 }
 
 /**
@@ -248,25 +251,17 @@ export async function resolveDisbursementLines(
       continue;
     }
 
-    const explicitReceiptNo = String(row.receiptNo ?? "").trim();
-    let receipt =
-      (explicitReceiptNo
-        ? receiptsByNo.get(explicitReceiptNo.toLowerCase())
-        : undefined) ?? undefined;
-
-    if (!receipt) {
-      const own = (receiptsByDonor.get(donor.id) ?? []).filter(
-        (item) => item.status !== "cancelled"
-      );
-      receipt = own[0];
-      if (explicitReceiptNo && receipt) {
-        // Keep the reference the operator typed even when we fall back.
-        unresolved.push({
-          reference: `${reference} → receipt ${explicitReceiptNo}`,
-          reason: `Receipt ${explicitReceiptNo} not found; linked donor without a receipt.`,
-        });
+    const explicitReceiptNo=String(row.receiptNo??"").trim();
+    const explicitId=Number(row.receiptId??0);
+    let receipt=explicitReceiptNo?receiptsByNo.get(explicitReceiptNo.toLowerCase()):explicitId?receiptRows.find(r=>r.id===explicitId):undefined;
+    if(explicitReceiptNo||explicitId){
+      if(!receipt||receipt.donorId!==donor.id||receipt.status!=="active"||(explicitId&&receipt.id!==explicitId)){
+        unresolved.push({reference,reason:"Specified receipt does not belong to this donor or is not active."});continue;
       }
+    }else{
+      receipt=(receiptsByDonor.get(donor.id)??[]).find(r=>r.status==="active"&&(schedules.get(r.id)??[]).some(m=>m.remaining>0));
     }
+    if(!receipt){unresolved.push({reference,reason:"No active receipt with available programme funds."});continue;}
 
     const beneficiary = receipt ? beneficiaryByReceipt.get(receipt.id) : undefined;
     const explicitDoneeId = row.doneeId ? Number(row.doneeId) : null;
@@ -277,7 +272,8 @@ export async function resolveDisbursementLines(
     // Only a receipt without any schedule falls back to the whole amount (that is
     // how imports behaved before schedules existed).
     const fallbackAmount = month ? month.remaining : receipt?.totalAmount;
-    const amount = Number(row.paidAmount ?? fallbackAmount ?? 0);
+    if(!month){unresolved.push({reference,reason:"Requested month is not available in the receipt schedule."});continue;}
+    let amount:number;try{amount=moneyCents(row.paidAmount??fallbackAmount??0,"Payment amount",true)/100;}catch{unresolved.push({reference,reason:"Invalid or zero payment amount."});continue;}
 
     lines.push({
       membershipNo: (donor.membershipNo || "").trim() || String(donor.id),
@@ -289,7 +285,7 @@ export async function resolveDisbursementLines(
       doneeId: explicitDoneeId ?? beneficiary?.doneeId ?? null,
       doneeName: String(row.doneeName ?? "") || beneficiary?.doneeName || "",
       doneeCategory: beneficiary?.category || "",
-      paidAmount: Number.isFinite(amount) ? amount : 0,
+      paidAmount: amount,
       programName: String(row.programName ?? ""),
       remarks: String(row.remarks ?? ""),
       instrumentNo: String(row.instrumentNo ?? ""),
@@ -478,15 +474,29 @@ export async function postDisbursementVoucher(
     };
   }
 
-  const lines = await db
-    .select({
-      doneeId: disbursementLines.doneeId,
-      doneeName: disbursementLines.doneeName,
-    })
-    .from(disbursementLines)
-    .where(eq(disbursementLines.batchId, batch.id))
-    .orderBy(asc(disbursementLines.id))
-    .limit(1);
+  const lines=await db.select().from(disbursementLines).where(eq(disbursementLines.batchId,batch.id)).orderBy(asc(disbursementLines.id));
+  if(!lines.length)throw new Error("A paid batch must have lines.");
+  const receipts=await db.select().from(donationReceipts).where(inArray(donationReceipts.id,[...new Set(lines.flatMap(l=>l.receiptId?[l.receiptId]:[]))]));
+  const receiptMap=new Map(receipts.map(r=>[r.id,r]));
+  const dist=await db.select().from(donationDistributions).where(inArray(donationDistributions.receiptId,[...receiptMap.keys()]));
+  const remaining=new Map<string,number>();
+  for(const row of dist){
+    const key=row.receiptId+"|"+row.monthKey;
+    remaining.set(key,(remaining.get(key)??0)+moneyCents(row.amount)-moneyCents(row.disbursedAmount));
+  }
+  let cents=0;
+  for(const line of lines){
+    const r=line.receiptId?receiptMap.get(line.receiptId):null;
+    if(!r||r.status!=="active"||r.donorId!==line.donorId)throw new Error("Each paid line must reference an active receipt belonging to its donor.");
+    const month=line.monthKey??"";
+    const key=r.id+"|"+month;
+    const amount=moneyCents(line.paidAmount,"Payment amount",true);
+    const available=remaining.get(key)??0;
+    if(amount>available)throw new Error("Payment exceeds available programme funds for receipt "+r.receiptNo+" / "+month+".");
+    if(line.doneeId&&!dist.some(d=>d.receiptId===r.id&&d.monthKey===month&&d.doneeId===line.doneeId))throw new Error("Beneficiary does not belong to the receipt's release month.");
+    remaining.set(key,available-amount);cents+=amount;
+  }
+  if(cents!==moneyCents(total,"Batch total",true))throw new Error("Batch header total does not match its lines.");
 
   try {
     const voucher = await createVoucher({
@@ -497,16 +507,12 @@ export async function postDisbursementVoucher(
       sourceId: batch.id,
       createdBy: options.createdBy,
       lines: [
-        {
-          accountId: expAcc.id,
-          debit: total,
-          credit: 0,
-          narration: batch.title,
-          partnerType: lines[0]?.doneeId ? "donee" : "",
-          partnerId: lines[0]?.doneeId ?? null,
-          partnerName: lines[0]?.doneeName || "",
-          costCenterId: batch.costCenterId,
-        },
+        ...lines.map(line=>({
+          accountId:expAcc.id,debit:moneyCents(line.paidAmount)/100,credit:0,
+          narration:batch.title,partnerType:line.doneeId?"donee":"",
+          partnerId:line.doneeId,partnerName:line.doneeName||"",
+          costCenterId:line.costCenterId??batch.costCenterId,
+        })),
         {
           accountId: cashAcc.id,
           debit: 0,
@@ -521,7 +527,7 @@ export async function postDisbursementVoucher(
     return {
       voucher: null,
       warning: `Batch saved, but the voucher could not be posted: ${
-        err instanceof Error ? err.message : "unknown error"
+        toUserMessage(err,"Posting failed")
       }`,
     };
   }
@@ -544,6 +550,7 @@ export async function payDisbursementBatch(
   options: { paidBy: string }
 ): Promise<{ row: typeof disbursementBatches.$inferSelect; warning: string }> {
   const posted = await postDisbursementVoucher(batch, { createdBy: options.paidBy });
+  if(!posted.voucher)throw new Error("Batch not paid: "+posted.warning);
 
   const [updated] = await db
     .update(disbursementBatches)

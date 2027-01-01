@@ -295,7 +295,7 @@ export async function GET(req: NextRequest) {
       ...buildListResult(section.partners, section.total, params),
     });
   } catch (err) {
-    console.error("GET partners error:", err);
+    console.error("GET partners error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to build the partner subledger.") },
       { status: 500 }

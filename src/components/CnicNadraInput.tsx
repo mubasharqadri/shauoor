@@ -39,9 +39,9 @@ export default function CnicNadraInput({
         return;
       }
       if (json.record) {
-        setMsg({ ok: true, text: `Verified: ${json.record.fullName} (Auto-filled)` });
+        setMsg({ ok: true, text: `Local record: ${json.record.fullName} (Not NADRA verified)` });
         onVerified?.({
-          nadraVerified: true,
+          nadraVerified: json.verified === true,
           fullName: json.record.fullName,
           fatherHusbandGuardian: json.record.fatherName,
           dob: json.record.dob,
@@ -50,7 +50,7 @@ export default function CnicNadraInput({
         });
       } else {
         setMsg({ ok: true, text: json.source || "NADRA Format Verified" });
-        onVerified?.({ nadraVerified: true });
+        onVerified?.({ nadraVerified: json.verified === true });
       }
     } catch {
       setMsg({ ok: false, text: "NADRA service unavailable" });

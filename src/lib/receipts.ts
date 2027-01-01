@@ -5,6 +5,8 @@ import {
   donors,
   type donationReceipts,
 } from "@/db/schema";
+import { toUserMessage } from "./api-errors";
+import { moneyCents,validDate } from "./financial-validation";
 import { eq, inArray, or } from "drizzle-orm";
 import {
   createVoucher,
@@ -46,6 +48,7 @@ export interface ReceiptLineInput {
 }
 
 export interface ReceiptVoucherInput {
+  receiptId?:number;
   receiptNo: string;
   receiptDate: string;
   donationDate: string;
@@ -104,14 +107,15 @@ export function resolveNgoShare(input: {
   adminSharePercent?: unknown;
   purpose?: unknown;
 }): { purpose: "Program" | "NGO Operations"; percent: number; adminShare: number; program: number } {
-  const total = Number(Math.max(0, input.totalAmount || 0).toFixed(2));
+  const total = moneyCents(input.totalAmount,"Receipt total",true)/100;
   const purpose = normalizePurpose(input.purpose);
 
   if (purpose === "NGO Operations") {
     return { purpose, percent: 100, adminShare: total, program: 0 };
   }
 
-  const rawPercent = Number(input.adminSharePercent ?? 0);
+  const rawPercent = moneyCents(input.adminSharePercent??0,"NGO percentage")/100;
+  if(rawPercent>100)throw new Error("NGO percentage cannot exceed 100%.");
   const percent = Number.isFinite(rawPercent)
     ? Math.min(100, Math.max(0, Number(rawPercent.toFixed(2))))
     : 0;
@@ -147,14 +151,15 @@ export function normalizeReceiptLines(
   defaultCostCenterId: number | null
 ) {
   return lines.map((line, index) => {
-    const fromDate = String(line.fromDate || monthStart(new Date(receiptDate)));
-    const toDate = String(line.toDate || monthEnd(new Date(receiptDate)));
+    const fromDate = validDate(line.fromDate || monthStart(new Date(receiptDate)),"From date");
+    const toDate = validDate(line.toDate || monthEnd(new Date(receiptDate)),"To date");
+    if(toDate<fromDate)throw new Error("Receipt period ends before its start.");
     return {
       serialNo: index + 1,
       doneeId: line.doneeId ? Number(line.doneeId) : null,
       category: String(line.category || "General Relief"),
       costCenterId: line.costCenterId ? Number(line.costCenterId) : defaultCostCenterId,
-      amount: Number(line.amount || 0),
+      amount: moneyCents(line.amount,"Receipt line amount",true)/100,
       fromDate,
       toDate,
       remarks: String(line.remarks || ""),
@@ -193,37 +198,25 @@ export function scheduleForLine(line: {
   toDate: string;
   months?: ReceiptMonthInput[];
 }): Array<{ monthKey: string; monthLabel: string; amount: number }> {
-  const explicit = (line.months || [])
-    .map((month) => ({
-      monthKey: String(month.monthKey || "").slice(0, 7),
-      amount: Number(month.amount || 0),
-    }))
-    .filter((month) => isValidMonthKey(month.monthKey));
-
-  if (explicit.length === 0) {
-    return splitByMonth(line.amount, line.fromDate, line.toDate);
+  const explicit=line.months??[];
+  if(!explicit.length)return splitByMonth(line.amount,line.fromDate,line.toDate);
+  const merged=new Map<string,number>();
+  for(const month of explicit){
+    const key=String(month.monthKey??"");
+    if(!isValidMonthKey(key)||clampMonthKey(key,line.fromDate,line.toDate)!==key)throw new Error("A release month must fall within the receipt period.");
+    const cents=moneyCents(month.amount,"Release amount");
+    merged.set(key,(merged.get(key)??0)+cents);
   }
+  const total=moneyCents(line.amount,"Net programme amount"),weight=[...merged.values()].reduce((a,b)=>a+b,0);
+  if(weight<=0)throw new Error("Release schedule must have a positive amount.");
+  let remaining=total;
+  const keys=[...merged.keys()].sort();
+  return keys.map((monthKey,index)=>{
+    const part=index===keys.length-1?remaining:Math.min(remaining,Number(BigInt(total)*BigInt(merged.get(monthKey)!)/BigInt(weight)));
+    remaining-=part;
+    return {monthKey,monthLabel:monthLabelFor(monthKey),amount:part/100};
+  });
 
-  const merged = new Map<string, number>();
-  for (const month of explicit) {
-    const monthKey = clampMonthKey(month.monthKey, line.fromDate, line.toDate);
-    const amount = Number((Number.isFinite(month.amount) ? month.amount : 0).toFixed(2));
-    merged.set(monthKey, Number(((merged.get(monthKey) ?? 0) + amount).toFixed(2)));
-  }
-
-  const total = Number(Math.max(0, line.amount || 0).toFixed(2));
-  const keys = [...merged.keys()].sort();
-  const scheduled = Number(
-    keys.reduce((sum, key) => sum + (merged.get(key) ?? 0), 0).toFixed(2)
-  );
-  const lastKey = keys[keys.length - 1];
-  merged.set(lastKey, Number(((merged.get(lastKey) ?? 0) + (total - scheduled)).toFixed(2)));
-
-  return keys.map((monthKey) => ({
-    monthKey,
-    monthLabel: monthLabelFor(monthKey),
-    amount: Number((merged.get(monthKey) ?? 0).toFixed(2)),
-  }));
 }
 
 /**
@@ -329,6 +322,7 @@ export async function rewriteReceiptLines(
     }
   }
 
+  if(paidByMonth.size)throw new Error("This receipt has already funded payments; cancel/reconcile those payments before editing its schedule.");
   await tx
     .delete(donationDistributions)
     .where(eq(donationDistributions.receiptId, input.receiptId));
@@ -493,6 +487,7 @@ export async function postReceiptVoucher(input: ReceiptVoucherInput): Promise<{
       voucherDate: input.receiptDate,
       narration: `Donation receipt ${input.receiptNo} from ${input.donorName}`,
       sourceModule: "receipts",
+      sourceId:input.receiptId??null,
       createdBy: input.createdBy,
       lines: [
         {
@@ -511,7 +506,7 @@ export async function postReceiptVoucher(input: ReceiptVoucherInput): Promise<{
     return {
       voucher: null,
       warning: `Receipt saved, but the voucher could not be posted: ${
-        err instanceof Error ? err.message : "unknown error"
+        toUserMessage(err,"Posting failed")
       }`,
     };
   }
@@ -557,23 +552,25 @@ export async function resolveDonorsByReference(
           .where(or(...conditions));
 
   const byId = new Map<number, (typeof found)[number]>();
-  const byMembership = new Map<string, (typeof found)[number]>();
-  const byCnic = new Map<string, (typeof found)[number]>();
+  const byMembership = new Map<string, (typeof found)[number] | null>();
+  const byCnic = new Map<string, (typeof found)[number] | null>();
 
   for (const donor of found) {
     byId.set(donor.id, donor);
-    if (donor.membershipNo) byMembership.set(donor.membershipNo.trim(), donor);
-    if (donor.cnic) byCnic.set(donor.cnic.trim(), donor);
+    if (donor.membershipNo) {const key=donor.membershipNo.trim();byMembership.set(key,byMembership.has(key)?null:donor);}
+    if (donor.cnic) {const key=donor.cnic.trim();byCnic.set(key,byCnic.has(key)?null:donor);}
   }
 
   return (reference: { donorId?: unknown; membershipNo?: unknown; cnic?: unknown }) => {
-    const id = Number(reference.donorId);
-    if (Number.isFinite(id) && id > 0 && byId.has(id)) return byId.get(id)!;
-    const membership = String(reference.membershipNo ?? "").trim();
-    if (membership && byMembership.has(membership)) return byMembership.get(membership)!;
-    const cnic = String(reference.cnic ?? "").trim();
-    if (cnic && byCnic.has(cnic)) return byCnic.get(cnic)!;
-    return null;
+    const matches:Array<(typeof found)[number]|null|undefined>=[];
+    const id=String(reference.donorId??"").trim();
+    if(id)matches.push(byId.get(Number(id)));
+    const membership=String(reference.membershipNo??"").trim();
+    if(membership)matches.push(byMembership.get(membership));
+    const cnic=String(reference.cnic??"").trim();
+    if(cnic)matches.push(byCnic.get(cnic));
+    const first=matches[0];
+    return first&&matches.every(m=>m?.id===first.id)?first:null;
   };
 }
 

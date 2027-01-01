@@ -1058,7 +1058,7 @@ export default function VouchersPage() {
         open={importOpen}
         onClose={() => setImportOpen(false)}
         title="Accounting Vouchers"
-        hint="One row per line. Rows sharing a voucher no. become one voucher; leave it blank for auto-numbering."
+        hint="One row per line. Use one stable Voucher No or externalRef per voucher. Identical retries are skipped; conflicting existing numbers receive a new ERP number."
         templateColumns={VOUCHER_IMPORT_COLUMNS}
         sampleRow={VOUCHER_IMPORT_SAMPLE}
         onUpload={async (importRows) => {
@@ -1072,7 +1072,7 @@ export default function VouchersPage() {
           qc.invalidateQueries({ queryKey: ["list"] });
           qc.invalidateQueries({ queryKey: ["vouchers"] });
           toast(
-            `Imported ${json.rows?.length || 1} voucher(s)` +
+            `Imported ${json.rows?.length ?? 0} voucher(s)` +
               (json.skipped?.length ? ` · ${json.skipped.length} rejected` : "")
           );
         }}

@@ -1,3 +1,5 @@
+> **Release safety update (2027-01-01):** [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md) supersedes automatic database initialization, demo credential, backup, and financial import instructions below. Use the explicit guarded provisioner and additive patch.
+
 # Shauoor Welfare Society — Technical Architecture & Developer Reference
 
 > **Living Technical Specification** — Maintained automatically via `node scripts/sync-docs.mjs` whenever routes, database tables, libraries, or components change during development.

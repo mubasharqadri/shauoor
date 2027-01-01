@@ -1,3 +1,5 @@
+import { normalizeImportRef,importFingerprint,priorImport,saveImport } from "@/lib/import-reference";
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -10,6 +12,7 @@ import {
 } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
+import { moneyCents, validDate, today } from "@/lib/financial-validation";
 import type { PostingTx } from "@/lib/posting";
 import {
   buildReceiptDistributions,
@@ -38,8 +41,8 @@ import { toUserMessage } from "@/lib/api-errors";
  * concurrent receipts, and the sequence is read with a single aggregate instead
  * of loading every receipt ever created.
  */
-async function generateNextReceiptNo(tx: PostingTx): Promise<string> {
-  const year = new Date().getFullYear();
+async function generateNextReceiptNo(tx: PostingTx, date=today()): Promise<string> {
+  const year = validDate(date).slice(0,4);
   const prefix = `RCP-${year}-`;
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"receipt:" + prefix}))`);
 
@@ -47,8 +50,8 @@ async function generateNextReceiptNo(tx: PostingTx): Promise<string> {
     .select({
       value: sql<string | null>`max(
         case
-          when ${donationReceipts.receiptNo} ~ ${`^${prefix.replace(/-/g, "\\-")}[0-9]+$`}
-          then substring(${donationReceipts.receiptNo} from ${prefix.length + 1})::int
+          when ${donationReceipts.receiptNo} ~ ${`^${prefix.replace(/-/g, "\\-")}[0-9]{1,9}$`}
+          then substring(${donationReceipts.receiptNo} from ${prefix.length + 1}::int)::int
         end
       )`,
     })
@@ -216,7 +219,7 @@ export async function GET(req: NextRequest) {
       buildListResult(enriched, Number(totalRows[0]?.value ?? 0), params)
     );
   } catch (err) {
-    console.error("GET receipts error:", err);
+    console.error("GET receipts error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch donation receipts.") },
       { status: 500 }
@@ -248,12 +251,13 @@ async function createReceipt(input: {
   lines: Record<string, unknown>[];
   createdBy: string;
 }) {
+  validDate(input.receiptDate,"Receipt date");validDate(input.donationDate,"Donation date");
   const headerNo = input.receiptNo || "";
   const vType = input.voucherType === "CRV" ? "CRV" : "BRV";
   const purpose = normalizePurpose(input.purpose);
 
   const normalized = normalizeReceiptLines(
-    input.lines,
+    purpose==="NGO Operations"?[]:input.lines,
     input.receiptDate,
     input.costCenterId
   );
@@ -268,14 +272,17 @@ async function createReceipt(input: {
     purpose === "NGO Operations"
       ? Number((Number(input.amount) > 0 ? Number(input.amount) : lineTotal).toFixed(2))
       : lineTotal;
+  moneyCents(gross,"Receipt total",true);
+  if(purpose==="Program"&&!normalized.length)throw new Error("Program receipts require beneficiary lines.");
   const share = resolveNgoShare({
     totalAmount: gross,
     adminSharePercent: input.adminSharePercent,
     purpose,
   });
 
+  if(share.purpose==="Program"&&share.percent>=100)throw new Error("Programme share cannot be 100%.");
   const { created, totalAmount } = await db.transaction(async (tx) => {
-    const number = headerNo || (await generateNextReceiptNo(tx as PostingTx));
+    const number = headerNo || (await generateNextReceiptNo(tx as PostingTx,input.receiptDate));
 
     const [header] = await tx
       .insert(donationReceipts)
@@ -340,6 +347,7 @@ async function createReceipt(input: {
   });
 
   const { voucher, warning } = await postReceiptVoucher({
+    receiptId: created.id,
     receiptNo: created.receiptNo,
     receiptDate: created.receiptDate,
     donationDate: created.donationDate,
@@ -355,6 +363,7 @@ async function createReceipt(input: {
     programAmount: Number(created.programAmount),
   });
 
+  if (!voucher)throw new Error("Receipt not saved: "+warning.replace(/^Receipt saved, but the /i,""));
   if (voucher) {
     await db
       .update(donationReceipts)
@@ -367,7 +376,7 @@ async function createReceipt(input: {
   return { row: created, totalAmount, warning, voucherNo: voucher?.voucherNo || "" };
 }
 
-export async function POST(req: NextRequest) {
+async function POSTHandler(req: NextRequest) {
   const auth = await requireAccess("receipts", "create");
   if ("error" in auth) return auth.error;
 
@@ -396,6 +405,7 @@ export async function POST(req: NextRequest) {
         }))
       );
 
+      if(rows.length>2000)throw new Error("Maximum 2,000 receipt detail rows per upload.");
       const groups = new Map<string, { donor: ReturnType<typeof resolveDonor>; rows: Record<string, unknown>[] }>();
       const unresolved: string[] = [];
 
@@ -410,13 +420,14 @@ export async function POST(req: NextRequest) {
           if (!unresolved.includes(ref)) unresolved.push(ref);
           continue;
         }
-        const receiptDate = String(row.receiptDate || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
-        const key = String(row.receiptNo || "").trim() || `${donor.id}|${receiptDate}`;
+        const key = normalizeImportRef(row.externalRef || row.receiptNo);
         const group = groups.get(key) ?? { donor, rows: [] };
+        if(group.donor?.id!==donor.id)throw new Error("One receipt reference cannot belong to different donors.");
         group.rows.push(row);
         groups.set(key, group);
       }
 
+      if(unresolved.length)throw new Error("Unmatched donor references: "+unresolved.slice(0,5).join(", ")+". No receipt was imported.");
       if (groups.size === 0) {
         return NextResponse.json(
           {
@@ -431,10 +442,22 @@ export async function POST(req: NextRequest) {
       const createdIds: number[] = [];
       const warnings: string[] = [];
       const voucherNos: string[] = [];
+      const duplicates:string[]=[];
 
       for (const [key, group] of groups.entries()) {
         const first = group.rows[0];
-        const receiptDate = String(first.receiptDate || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
+        for(const f of ["receiptNo","receiptDate","donationDate","voucherType","purpose","adminSharePercent","instrumentNo","instrumentDate","restrictFund"]) {
+          if(group.rows.some(row=>String(row[f]??"")!==String(first[f]??"")))throw new Error("Conflicting "+f+" in receipt "+key);
+        }
+        const fingerprint=importFingerprint(group.rows);
+        const previous=await priorImport("receipt",key,fingerprint);
+        if(previous){duplicates.push(previous.localNo);continue;}
+        const sourceNo=String(first.receiptNo||"").trim();
+        if(sourceNo){
+          const [existing]=await db.select({id:donationReceipts.id}).from(donationReceipts).where(eq(donationReceipts.receiptNo,sourceNo)).limit(1);
+          if(existing)throw new Error("Receipt "+sourceNo+" already exists. Check the existing receipt before importing.");
+        }
+        const receiptDate = String(first.receiptDate || "").slice(0, 10) || today();
         const result = await createReceipt({
           donor: group.donor!,
           receiptNo: String(first.receiptNo || "").trim() || undefined,
@@ -460,6 +483,7 @@ export async function POST(req: NextRequest) {
           })),
           createdBy: importAuth.user.fullName,
         });
+        await saveImport("receipt",key,fingerprint,result.row.id,result.row.receiptNo);
         createdIds.push(result.row.id);
         if (result.voucherNo) voucherNos.push(result.voucherNo);
         if (result.warning) warnings.push(`${result.row.receiptNo}: ${result.warning}`);
@@ -478,6 +502,7 @@ export async function POST(req: NextRequest) {
         {
           rows: createdIds.map((id) => ({ id })),
           count: createdIds.length,
+          duplicates,
           // Every imported receipt posts its own CRV/BRV voucher, like the form.
           voucherNos,
           voucherCount: voucherNos.length,
@@ -540,7 +565,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const receiptDate = body.receiptDate || new Date().toISOString().slice(0, 10);
+    const receiptDate = body.receiptDate || today();
     const result = await createReceipt({
       donor: { id: donor.id, name: donor.name, donorType: donor.donorType },
       receiptNo: body.receiptNo ? String(body.receiptNo) : undefined,
@@ -577,7 +602,9 @@ export async function POST(req: NextRequest) {
     );
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : "Failed to create receipt";
+      toUserMessage(err,"Failed to create receipt");
     return NextResponse.json({ error: message }, { status: 400 });
   }
 }
+
+export const POST=financialRoute(POSTHandler);

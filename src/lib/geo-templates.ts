@@ -102,8 +102,9 @@ export function isGeoTarget(value: string): value is GeoTarget {
  * allocate the next number for that voucher type.
  */
 export const VOUCHER_IMPORT_COLUMNS: ExportColumn[] = [
+  { key: "externalRef", label: "Stable source reference (required if Voucher No blank)" },
   { key: "voucherNo", label: "Voucher No (blank = auto number)" },
-  { key: "voucherType", label: "Type (JV / CRV / BRV / CPV / BPV / SY / BV)" },
+  { key: "voucherType", label: "Type (JV / CRV / BRV / CPV / BPV / CV)" },
   { key: "voucherDate", label: "Voucher Date (YYYY-MM-DD)" },
   { key: "narration", label: "Voucher Narration" },
   { key: "accountCode", label: "Account Code" },
@@ -117,6 +118,7 @@ export const VOUCHER_IMPORT_COLUMNS: ExportColumn[] = [
 ];
 
 export const VOUCHER_IMPORT_SAMPLE: Record<string, unknown> = {
+  externalRef: "EXAMPLE-JV-01",
   voucherNo: "",
   voucherType: "JV",
   voucherDate: "2026-04-01",
@@ -130,6 +132,7 @@ export const VOUCHER_IMPORT_SAMPLE: Record<string, unknown> = {
 
 /** Second sample row so the downloaded template shows a balanced pair. */
 export const VOUCHER_IMPORT_SAMPLE_CREDIT: Record<string, unknown> = {
+  externalRef: "EXAMPLE-JV-01",
   voucherNo: "",
   voucherType: "JV",
   voucherDate: "2026-04-01",

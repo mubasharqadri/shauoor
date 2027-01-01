@@ -5,7 +5,9 @@ import {
   voucherAnalyticalLines,
   accounts,
 } from "@/db/schema";
-import { eq, like, sql } from "drizzle-orm";
+import { eq, like, sql, and } from "drizzle-orm";
+import { moneyCents, validDate, today } from "./financial-validation";
+import { inArray } from "drizzle-orm";
 import type { AnyColumn } from "drizzle-orm";
 
 export interface VoucherLineInput {
@@ -58,8 +60,8 @@ export function maxNumericSuffix(column: AnyColumn, prefix: string) {
     .join("");
   return sql<string | null>`max(
     case
-      when ${column} ~ ${`^${escapedPrefix}[0-9]+$`}
-      then substring(${column} from ${prefix.length + 1})::int
+      when ${column} ~ ${`^${escapedPrefix}[0-9]{1,9}$`}
+      then substring(${column} from ${prefix.length + 1}::int)::int
     end
   )`;
 }
@@ -72,9 +74,9 @@ export function maxNumericSuffix(column: AnyColumn, prefix: string) {
  */
 export async function generateNextVoucherNo(
   voucherType: string,
-  tx: PostingTx
+  tx: PostingTx, voucherDate=today()
 ): Promise<string> {
-  const year = new Date().getFullYear();
+  const year = validDate(voucherDate).slice(0,4);
   const prefix = `${voucherType}-${year}-`;
   await lockNumberSequence(tx, `voucher:${prefix}`);
 
@@ -88,53 +90,30 @@ export async function generateNextVoucherNo(
 }
 
 /** Validates double-entry rules; throws a user-facing message on failure. */
-function assertBalanced(lines: VoucherLineInput[]): {
-  totalDebit: number;
-  totalCredit: number;
-} {
-  if (!lines || lines.length < 2) {
-    throw new Error("A double-entry voucher must have at least two lines.");
-  }
-
-  let totalDebit = 0;
-  let totalCredit = 0;
-  for (const line of lines) {
-    const debit = Number(line.debit || 0);
-    const credit = Number(line.credit || 0);
-    if (debit < 0 || credit < 0) {
-      throw new Error("Debit and Credit amounts cannot be negative.");
-    }
-    if (debit === 0 && credit === 0) {
-      throw new Error("Each voucher line must have either a Debit or Credit amount.");
-    }
-    if (debit > 0 && credit > 0) {
-      throw new Error("A single line cannot have both Debit and Credit amounts.");
-    }
-    totalDebit += debit;
-    totalCredit += credit;
-
-    if (line.analytical && line.analytical.length > 0) {
-      const pctSum = line.analytical.reduce(
-        (acc, entry) => acc + Number(entry.percentage || 0),
-        0
-      );
-      if (Math.abs(pctSum - 100) > 0.05) {
-        throw new Error(
-          `Analytical distribution percentages must sum to 100% (got ${pctSum.toFixed(2)}%).`
-        );
+export function assertBalanced(lines: VoucherLineInput[]) {
+  if(!Array.isArray(lines)||lines.length<2||lines.length>2500)throw new Error("A voucher must have 2–2500 lines.");
+  let debit=0,credit=0;
+  for(const line of lines){
+    if(!Number.isSafeInteger(line.accountId)||line.accountId<=0)throw new Error("Each voucher line needs a valid account.");
+    const dr=moneyCents(line.debit,"Debit"),cr=moneyCents(line.credit,"Credit");
+    if((dr>0)===(cr>0))throw new Error("Each voucher line must have exactly one positive Debit or Credit.");
+    debit+=dr;credit+=cr;
+    if(!Number.isSafeInteger(debit)||!Number.isSafeInteger(credit))throw new Error("Voucher total exceeds allowed limits.");
+    if(line.analytical?.length){
+      const ids=new Set<number>();let total=0;
+      for(const entry of line.analytical){
+        if(!Number.isSafeInteger(entry.costCenterId)||entry.costCenterId<=0||ids.has(entry.costCenterId))throw new Error("Analytical cost centers must be valid and unique.");
+        ids.add(entry.costCenterId);
+        const pct=moneyCents(entry.percentage,"Analytical percentage",true);
+        if(pct>10000)throw new Error("Analytical percentages cannot exceed 100%.");
+        total+=pct;
       }
+      if(total!==10000)throw new Error("Analytical distribution must sum to exactly 100%.");
     }
   }
-
-  if (Math.abs(totalDebit - totalCredit) > 0.01) {
-    throw new Error(
-      `Voucher is not balanced. Total Debit (${totalDebit.toFixed(
-        2
-      )}) must equal Total Credit (${totalCredit.toFixed(2)}).`
-    );
-  }
-
-  return { totalDebit, totalCredit };
+  if(debit!==credit)throw new Error("Voucher is not balanced. Total Debit must equal Total Credit exactly.");
+  moneyCents(debit/100,"Total Debit",true);
+  return {totalDebit:debit/100,totalCredit:credit/100};
 }
 
 /**
@@ -148,11 +127,20 @@ export async function createVoucher(
   input: CreateVoucherInput,
   existingTx?: PostingTx
 ) {
+  if(!["CRV","CPV","BRV","BPV","JV","CV"].includes(input.voucherType))throw new Error("Unknown voucher type.");
+  validDate(input.voucherDate,"Voucher date");
   const { totalDebit, totalCredit } = assertBalanced(input.lines);
 
   const post = async (tx: PostingTx) => {
-    const voucherNo =
-      input.voucherNo || (await generateNextVoucherNo(input.voucherType, tx));
+    const ids=[...new Set(input.lines.map(l=>l.accountId))];
+    const active=await tx.select({id:accounts.id}).from(accounts).where(and(inArray(accounts.id,ids),eq(accounts.active,true)));
+    if(active.length!==ids.length)throw new Error("One or more voucher accounts do not exist.");
+    let voucherNo=input.voucherNo?.trim();
+    if(voucherNo&&input.sourceModule==="import"){
+      const [conflict]=await tx.select({id:vouchers.id}).from(vouchers).where(eq(vouchers.voucherNo,voucherNo)).limit(1);
+      if(conflict)voucherNo=undefined;
+    }
+    voucherNo ||= await generateNextVoucherNo(input.voucherType,tx,input.voucherDate);
 
     const [created] = await tx
       .insert(vouchers)
@@ -177,8 +165,8 @@ export async function createVoucher(
           voucherId: created.id,
           lineNo: index + 1,
           accountId: line.accountId,
-          debit: Number(line.debit || 0).toFixed(2),
-          credit: Number(line.credit || 0).toFixed(2),
+          debit: (moneyCents(line.debit)/100).toFixed(2),
+          credit: (moneyCents(line.credit)/100).toFixed(2),
           narration: line.narration || input.narration || "",
           partnerType: line.partnerType || "",
           partnerId: line.partnerId ?? null,
@@ -201,12 +189,15 @@ export async function createVoucher(
       if (!lineId) return;
 
       if (line.analytical && line.analytical.length > 0) {
-        for (const entry of line.analytical) {
+        let remaining=moneyCents(lineAmount);
+        for (const [i,entry] of line.analytical.entries()) {
+          const split=i===line.analytical.length-1?remaining:Math.min(remaining,Number(BigInt(moneyCents(lineAmount))*BigInt(moneyCents(entry.percentage))/10000n));
+          remaining-=split;
           analyticalRows.push({
             voucherLineId: lineId,
             costCenterId: entry.costCenterId,
             percentage: Number(entry.percentage).toFixed(2),
-            amount: ((lineAmount * Number(entry.percentage)) / 100).toFixed(2),
+            amount: (split/100).toFixed(2),
           });
         }
       } else if (line.costCenterId) {
@@ -235,7 +226,7 @@ export async function findAccountByCode(code: string) {
   const [acc] = await db
     .select()
     .from(accounts)
-    .where(eq(accounts.code, code))
+    .where(and(eq(accounts.code, code),eq(accounts.active,true)))
     .limit(1);
   return acc || null;
 }
@@ -260,21 +251,21 @@ export function splitByMonth(
   fromDate: string,
   toDate: string
 ): Array<{ monthKey: string; monthLabel: string; amount: number }> {
-  const start = new Date(fromDate || new Date().toISOString().slice(0, 10));
-  const end = new Date(toDate || fromDate || new Date().toISOString().slice(0, 10));
+  const start = new Date(fromDate || today());
+  const end = new Date(toDate || fromDate || today());
 
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
     const d = Number.isNaN(start.getTime()) ? new Date() : start;
-    const mk = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-    const ml = `${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}`;
+    const mk = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+    const ml = `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
     return [{ monthKey: mk, monthLabel: ml, amount: Number(amount.toFixed(2)) }];
   }
 
   const months: Array<{ monthKey: string; monthLabel: string }> = [];
-  let curYear = start.getFullYear();
-  let curMonth = start.getMonth();
-  const endYear = end.getFullYear();
-  const endMonth = end.getMonth();
+  let curYear = start.getUTCFullYear();
+  let curMonth = start.getUTCMonth();
+  const endYear = end.getUTCFullYear();
+  const endMonth = end.getUTCMonth();
 
   while (curYear < endYear || (curYear === endYear && curMonth <= endMonth)) {
     months.push({
@@ -286,12 +277,12 @@ export function splitByMonth(
       curMonth = 0;
       curYear++;
     }
-    if (months.length > 60) break; // safety guard
+    if (months.length > 60) throw new Error("A donation release schedule cannot exceed 60 months.");
   }
 
   if (months.length === 0) {
-    const mk = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}`;
-    const ml = `${MONTH_NAMES[start.getMonth()]} ${start.getFullYear()}`;
+    const mk = `${start.getUTCFullYear()}-${String(start.getUTCMonth() + 1).padStart(2, "0")}`;
+    const ml = `${MONTH_NAMES[start.getUTCMonth()]} ${start.getUTCFullYear()}`;
     return [{ monthKey: mk, monthLabel: ml, amount: Number(amount.toFixed(2)) }];
   }
 

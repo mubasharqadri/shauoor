@@ -38,7 +38,7 @@ export async function GET() {
     const total = Number(totals[0]?.value ?? 0);
     return NextResponse.json({ rows, total, truncated: total > rows.length });
   } catch (err) {
-    console.error("GET remote work error:", err);
+    console.error("GET remote work error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch remote work requests.") },
       { status: 500 }

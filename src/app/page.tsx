@@ -349,7 +349,7 @@ export default function HomePage() {
               Track your receipts, month-wise beneficiary allocations, and field photos/videos.
             </p>
             <Link href="/donor/login" className="inline-block text-xs font-bold text-emerald-800 pt-1">
-              Sign in (demo: donor@demo.org / donor123) →
+              Sign in →
             </Link>
           </div>
           <div className="p-6 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
@@ -359,7 +359,7 @@ export default function HomePage() {
               View assigned missions, submit ground results with photos, and self-join drives.
             </p>
             <Link href="/volunteer/login" className="inline-block text-xs font-bold text-emerald-800 pt-1">
-              Sign in (demo: volunteer@demo.org / vol123) →
+              Sign in →
             </Link>
           </div>
           <div className="p-6 rounded-2xl border border-slate-200 bg-slate-50 space-y-2">
@@ -369,7 +369,7 @@ export default function HomePage() {
               Full Donations, CRM, HRM, Payroll, Double-Entry Accounting, Audit & Field Ops.
             </p>
             <Link href="/login" className="inline-block text-xs font-bold text-emerald-800 pt-1">
-              Staff ERP Login (admin@shauoor.org / admin123) →
+              Staff ERP Login →
             </Link>
           </div>
         </div>

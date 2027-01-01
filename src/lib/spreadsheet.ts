@@ -131,6 +131,7 @@ export function buildHeaderMap(columns: SpreadsheetColumn[]): Map<string, string
 async function readGrid(
   file: File
 ): Promise<{ grid: string[][]; delimiter: CsvDelimiter | null }> {
+  if(file.size>10*1024*1024)throw new Error("Maximum import file size is 10 MB. Split large files before uploading.");
   const name = file.name.toLowerCase();
 
   if (name.endsWith(".xls")) {
@@ -171,7 +172,7 @@ export async function readSpreadsheetPreview(
   columns: SpreadsheetColumn[]
 ): Promise<SpreadsheetRead> {
   const { grid, delimiter } = await readGrid(file);
-  const headerMap = buildHeaderMap(columns);
+  const headerMap = buildHeaderMap([...columns,{key:"exampleRow",label:"Example Row (leave blank for real data)"}]);
 
   // Reports are often exported with a title above the header row; pick the row
   // that matches the expected columns best instead of blindly using row 1.
@@ -193,13 +194,15 @@ export async function readSpreadsheetPreview(
     headerMap
   );
 
+  const dataRows=rows.filter(row=>String(row.exampleRow??"").trim().toUpperCase()!=="EXAMPLE").map(row=>{const copy={...row};delete copy.exampleRow;return copy;});
+  if(dataRows.length>5000)throw new Error("Maximum 5,000 rows per upload. Split your file into chunks.");
   const matchedKeys = new Set(mapping.map((entry) => entry.key).filter(Boolean) as string[]);
   const missing = columns
     .filter((column) => !matchedKeys.has(column.key))
     .map((column) => column.label);
 
   return {
-    rows,
+    rows:dataRows,
     headers,
     mapping,
     unmatched,

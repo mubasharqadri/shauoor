@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { areas } from "@/db/schema";
+import { hasPermission } from "@/lib/permissions";
 import { getSessionUser, requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
 import { count, eq } from "drizzle-orm";
@@ -64,7 +65,7 @@ export async function GET(req: NextRequest) {
       buildListResult(enriched, Number(totals[0]?.value ?? 0), params)
     );
   } catch (err) {
-    console.error("GET areas error:", err);
+    console.error("GET areas error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch areas.") },
       { status: 500 }
@@ -81,6 +82,7 @@ export async function POST(req: NextRequest) {
   const user = await getSessionUser();
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
+  if(!["setup","donors","donees"].some(m=>hasPermission(user.permissions,m,"create")))return NextResponse.json({error:"Permission denied."},{status:403});
   const body = await req.json();
   if (!body.name || !body.cityId) {
     return NextResponse.json({ error: "Area name and City are required." }, { status: 400 });

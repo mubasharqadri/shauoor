@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { X, Upload, Download, CheckCircle2 } from "lucide-react";
-import { downloadCSV, type ExportColumn } from "@/lib/exports";
+import { downloadImportCSV,downloadImportExcel, type ExportColumn } from "@/lib/exports";
 import {
   describeDelimiter,
   readSpreadsheetPreview,
@@ -116,7 +116,7 @@ export default function ImportModal({
       }
 
       if (read.rows.length === 0) {
-        setError("No data rows found below the header row.");
+        setError("No actual data rows found. Rows marked EXAMPLE are intentionally skipped.");
         setParsedRows([]);
         setPreview(null);
         return;
@@ -205,7 +205,7 @@ export default function ImportModal({
               type="button"
               disabled={templateSource.length === 0}
               onClick={() =>
-                downloadCSV(
+                downloadImportCSV(
                   `${title.toLowerCase().replace(/\s+/g, "-")}-template`,
                   templateSource,
                   [templateSample]
@@ -216,7 +216,9 @@ export default function ImportModal({
               <Download className="w-3.5 h-3.5" /> CSV Template
               {templateSource.length > 0 ? ` (${templateSource.length})` : ""}
             </button>
+            <button type="button" disabled={!templateSource.length} onClick={()=>void downloadImportExcel(title.toLowerCase().replace(/\s+/g,"-")+"-template",templateSource,[templateSample])} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-semibold"><Download className="w-3.5 h-3.5"/> Excel Template</button>
           </div>
+          <p className="text-xs text-slate-500">Sample rows marked EXAMPLE are not imported. Leave this column blank for actual data.</p>
 
           <label className="block border-2 border-dashed border-emerald-300 rounded-xl p-6 text-center cursor-pointer hover:bg-emerald-50/40 transition">
             <Upload className="w-6 h-6 text-emerald-700 mx-auto mb-2" />

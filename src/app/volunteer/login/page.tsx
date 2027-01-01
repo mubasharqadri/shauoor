@@ -8,8 +8,8 @@ import { Users, ArrowLeft, Lock } from "lucide-react";
 
 export default function VolunteerLoginPage() {
   const router = useRouter();
-  const [email, setEmail] = useState("volunteer@demo.org");
-  const [password, setPassword] = useState("vol123");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -99,7 +99,7 @@ export default function VolunteerLoginPage() {
 
           <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-950 flex justify-between items-center">
             <span>
-              <strong>Demo:</strong> <code>volunteer@demo.org</code> / <code>vol123</code>
+              Use your registered volunteer credentials.
             </span>
             <Link href="/volunteer/register" className="font-bold text-emerald-800 underline">
               New? Register →

@@ -1,3 +1,4 @@
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -72,7 +73,7 @@ export async function GET(
   });
 }
 
-export async function PATCH(
+async function PATCHHandler(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -80,8 +81,10 @@ export async function PATCH(
   const numId = Number(id);
   const body = await req.json();
 
+  const authCheck=await requireAccess("vouchers",body.action==="cancel"?"cancel":"edit");if("error" in authCheck)return authCheck.error;
   const [existing] = await db.select().from(vouchers).where(eq(vouchers.id, numId)).limit(1);
   if (!existing) return NextResponse.json({ error: "Voucher not found" }, { status: 404 });
+  if(existing.sourceModule&&!["accounting","import"].includes(existing.sourceModule))return NextResponse.json({error:"Edit or cancel this voucher through its originating document."},{status:409});
 
   if (body.action === "cancel") {
     const auth = await requireAccess("vouchers", "cancel");
@@ -136,7 +139,7 @@ export async function PATCH(
   return NextResponse.json({ row: updated });
 }
 
-export async function DELETE(
+async function DELETEHandler(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -144,6 +147,9 @@ export async function DELETE(
   if ("error" in auth) return auth.error;
   const { id } = await context.params;
   const numId = Number(id);
+  const [existing]=await db.select().from(vouchers).where(eq(vouchers.id,numId)).limit(1);
+  if(!existing)return NextResponse.json({error:"Voucher not found"},{status:404});
+  if(existing.status==="posted"||(existing.sourceModule&&!["accounting","import"].includes(existing.sourceModule)))return NextResponse.json({error:"Posted or source-linked vouchers cannot be deleted. Use the corresponding cancellation workflow."},{status:409});
   await db.delete(vouchers).where(eq(vouchers.id, numId));
   await logAudit({
     userId: auth.user.userId,
@@ -155,3 +161,7 @@ export async function DELETE(
   });
   return NextResponse.json({ ok: true });
 }
+
+export const PATCH=financialRoute(PATCHHandler);
+
+export const DELETE=financialRoute(DELETEHandler);

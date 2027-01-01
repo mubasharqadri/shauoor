@@ -1,3 +1,5 @@
+import { moneyCents } from "@/lib/financial-validation";
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { employeeLoans, employees } from "@/db/schema";
@@ -82,7 +84,7 @@ export async function GET(req: NextRequest) {
       buildListResult(rows, Number(totalRows[0]?.value ?? 0), params)
     );
   } catch (err) {
-    console.error("GET loans error:", err);
+    console.error("GET loans error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch records.") },
       { status: 500 }
@@ -91,14 +93,14 @@ export async function GET(req: NextRequest) {
 }
 
 
-export async function POST(req: NextRequest) {
+async function POSTHandler(req: NextRequest) {
   const auth = await requireAccess("loans", "create");
   if ("error" in auth) return auth.error;
 
   try {
     const body = await req.json();
     const empId = Number(body.employeeId);
-    const amount = Number(body.amount || 0);
+    const amount = moneyCents(body.amount,"Loan amount",true)/100;
     const installments = Number(body.installments || 6);
 
     const [emp] = await db.select().from(employees).where(eq(employees.id, empId)).limit(1);
@@ -113,7 +115,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    if (installments < 1 || installments > 12) {
+    if (!Number.isSafeInteger(installments)||installments < 1 || installments > 12) {
       return NextResponse.json(
         { error: "Policy violation: Loan installments must be between 1 and 12 months." },
         { status: 400 }
@@ -155,6 +157,7 @@ export async function POST(req: NextRequest) {
     const loanAcc = await findAccountByCode("1210");
     const bankAcc = await findAccountByCode("1010");
 
+    if(!loanAcc||!bankAcc)throw new Error("Configure loan and bank accounts before disbursing.");
     let voucher = null;
     if (loanAcc && bankAcc) {
       voucher = await createVoucher({
@@ -209,7 +212,9 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({ row: created }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to create loan";
+    const msg = toUserMessage(err,"Failed to create loan");
     return NextResponse.json({ error: msg }, { status: 400 });
   }
 }
+
+export const POST=financialRoute(POSTHandler);

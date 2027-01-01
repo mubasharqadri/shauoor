@@ -1,3 +1,4 @@
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import {
@@ -5,7 +6,7 @@ import {
   donationReceiptLines,
   donationDistributions,
   donors,
-  vouchers,
+  vouchers, disbursementLines,disbursementBatches,
 } from "@/db/schema";
 import { requireAccess } from "@/lib/access";
 import { logAudit, diffRows } from "@/lib/audit";
@@ -15,7 +16,8 @@ import {
   resolveNgoShare,
   rewriteReceiptLines,
 } from "@/lib/receipts";
-import { eq } from "drizzle-orm";
+import { eq,and,ne } from "drizzle-orm";
+import { validDate } from "@/lib/financial-validation";
 import { toUserMessage } from "@/lib/api-errors";
 
 /** Loads one receipt with its lines, distributions and donor, for editing. */
@@ -82,7 +84,9 @@ export async function GET(
   }
 }
 
-export async function PATCH(
+async function receiptHasPayments(id:number){const [row]=await db.select({id:disbursementLines.id}).from(disbursementLines).innerJoin(disbursementBatches,eq(disbursementLines.batchId,disbursementBatches.id)).where(and(eq(disbursementLines.receiptId,id),ne(disbursementBatches.status,"cancelled"))).limit(1);return !!row;}
+
+async function PATCHHandler(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -103,6 +107,8 @@ export async function PATCH(
       return NextResponse.json({ error: "Receipt not found" }, { status: 404 });
     }
 
+    if(existing.status==="cancelled")return NextResponse.json({row:existing});
+    if(await receiptHasPayments(numId))return NextResponse.json({error:"Cancel linked disbursements before cancelling this receipt."},{status:409});
     const [updated] = await db
       .update(donationReceipts)
       .set({ status: "cancelled" })
@@ -143,8 +149,10 @@ export async function PATCH(
     return NextResponse.json({ error: "Receipt not found" }, { status: 404 });
   }
 
+  if(existing.status==="cancelled")return NextResponse.json({error:"Cancelled receipts cannot be edited or reposted."},{status:409});
   /* --------------------------- re-post a voucher --------------------------- */
   if (body.action === "repost-voucher") {
+    if(existing.voucherId){const [v]=await db.select().from(vouchers).where(eq(vouchers.id,existing.voucherId));if(v?.status==="posted")return NextResponse.json({row:existing,warning:"Voucher is already posted."});}
     const [donor] = await db
       .select()
       .from(donors)
@@ -155,6 +163,7 @@ export async function PATCH(
     }
 
     const result = await postReceiptVoucher({
+      receiptId:existing.id,
       receiptNo: existing.receiptNo,
       receiptDate: existing.receiptDate,
       donationDate: existing.donationDate,
@@ -192,6 +201,7 @@ export async function PATCH(
     return NextResponse.json({ row: updated, warning: "" });
   }
 
+  if(await receiptHasPayments(numId))return NextResponse.json({error:"Reconcile or cancel linked disbursements before editing this receipt."},{status:409});
   /* ------------------------------- full edit ------------------------------- */
   try {
     const donorId = body.donorId ? Number(body.donorId) : existing.donorId;
@@ -202,6 +212,7 @@ export async function PATCH(
 
     const receiptDate = body.receiptDate ? String(body.receiptDate) : existing.receiptDate;
     const donationDate = body.donationDate ? String(body.donationDate) : existing.donationDate;
+    validDate(receiptDate);validDate(donationDate);
     const voucherType = body.voucherType
       ? String(body.voucherType) === "CRV"
         ? "CRV"
@@ -331,7 +342,7 @@ export async function PATCH(
       voucherType !== existing.voucherType ||
       costCenterId !== existing.costCenterId;
 
-    if (voucherRelevantChanged) {
+    if (voucherRelevantChanged || !existing.voucherId) {
       if (existing.voucherId) {
         await db
           .update(vouchers)
@@ -340,6 +351,7 @@ export async function PATCH(
       }
 
       const posted = await postReceiptVoucher({
+        receiptId:updated.id,
         receiptNo: updated.receiptNo,
         receiptDate,
         donationDate,
@@ -356,6 +368,7 @@ export async function PATCH(
       });
 
       warning = posted.warning;
+      if(!posted.voucher)throw new Error("Receipt edit rolled back: voucher could not be posted.");
 
       if (posted.voucher) {
         const [withVoucher] = await db
@@ -404,7 +417,7 @@ export async function PATCH(
   }
 }
 
-export async function DELETE(
+async function DELETEHandler(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -422,6 +435,8 @@ export async function DELETE(
     return NextResponse.json({ error: "Receipt not found" }, { status: 404 });
   }
 
+  if(await receiptHasPayments(numId))return NextResponse.json({error:"Cancel linked disbursements before deleting a receipt."},{status:409});
+  if(existing.status!=="cancelled"&&existing.voucherId)return NextResponse.json({error:"Cancel this posted receipt instead of deleting it."},{status:409});
   await db.delete(donationDistributions).where(eq(donationDistributions.receiptId, numId));
   await db.delete(donationReceiptLines).where(eq(donationReceiptLines.receiptId, numId));
   await db.delete(donationReceipts).where(eq(donationReceipts.id, numId));
@@ -441,3 +456,7 @@ export async function DELETE(
   });
   return NextResponse.json({ ok: true });
 }
+
+export const PATCH=financialRoute(PATCHHandler);
+
+export const DELETE=financialRoute(DELETEHandler);

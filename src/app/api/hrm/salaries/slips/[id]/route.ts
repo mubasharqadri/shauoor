@@ -1,3 +1,4 @@
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { salaryRuns, salarySlips, employees } from "@/db/schema";
@@ -51,7 +52,7 @@ export async function GET(
 }
 
 /** Edit a salary slip; gross & net are recomputed and the payroll run totals refreshed. */
-export async function PATCH(
+async function PATCHHandler(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -72,6 +73,8 @@ export async function PATCH(
       return NextResponse.json({ error: "Salary slip not found" }, { status: 404 });
     }
 
+    const [run]=await db.select({voucherId:salaryRuns.voucherId,status:salaryRuns.status}).from(salaryRuns).where(eq(salaryRuns.id,existing.runId)).limit(1);
+    if(run?.voucherId||run?.status==="Posted")return NextResponse.json({error:"Posted payroll cannot be edited directly. Reconcile and reverse through accounting before correction."},{status:409});
     const num = (key: string, fallback: string) =>
       body[key] === undefined || body[key] === ""
         ? Number(fallback)
@@ -161,10 +164,12 @@ export async function PATCH(
 
     return NextResponse.json({ row: updated, totals });
   } catch (err) {
-    console.error("PATCH salary slip error:", err);
+    console.error("PATCH salary slip error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to update salary slip.") },
       { status: 500 }
     );
   }
 }
+
+export const PATCH=financialRoute(PATCHHandler);

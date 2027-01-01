@@ -81,7 +81,7 @@ export async function GET(req: NextRequest) {
       buildListResult(rows, Number(totalRows[0]?.value ?? 0), params)
     );
   } catch (err) {
-    console.error("GET audit log error:", err);
+    console.error("GET audit log error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to fetch the audit log.") },
       { status: 500 }

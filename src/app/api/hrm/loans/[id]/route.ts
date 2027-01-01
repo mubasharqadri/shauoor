@@ -1,3 +1,4 @@
+import { financialRoute } from "@/lib/financial-route";
 import { NextRequest, NextResponse } from "next/server";
 import { db } from "@/db";
 import { employeeLoans, employees } from "@/db/schema";
@@ -48,7 +49,7 @@ export async function GET(
  * and the full field set edits the loan itself; the monthly deduction and the
  * remaining balance are normalised so they always agree with the amount.
  */
-export async function PATCH(
+async function PATCHHandler(
   req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -67,6 +68,7 @@ export async function PATCH(
     return NextResponse.json({ error: "Loan not found" }, { status: 404 });
   }
 
+  if(existing.voucherId)return NextResponse.json({error:"A posted loan is immutable. Recover through payroll or reconcile it through accounts."},{status:409});
   try {
     const isFieldEdit =
       body.amount !== undefined ||
@@ -143,13 +145,20 @@ export async function PATCH(
   }
 }
 
-export async function DELETE(
+async function DELETEHandler(
   _req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   const auth = await requireAccess("loans", "delete");
   if ("error" in auth) return auth.error;
   const { id } = await context.params;
+  const [loan]=await db.select().from(employeeLoans).where(eq(employeeLoans.id,Number(id))).limit(1);
+  if(!loan)return NextResponse.json({error:"Loan not found"},{status:404});
+  if(loan.voucherId)return NextResponse.json({error:"Posted loans cannot be deleted."},{status:409});
   await db.delete(employeeLoans).where(eq(employeeLoans.id, Number(id)));
   return NextResponse.json({ ok: true });
 }
+
+export const PATCH=financialRoute(PATCHHandler);
+
+export const DELETE=financialRoute(DELETEHandler);

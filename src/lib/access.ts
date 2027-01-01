@@ -4,6 +4,8 @@ import { db } from "@/db";
 import { roles, users } from "@/db/schema";
 import { eq } from "drizzle-orm";
 import { verifyErpToken, type ErpTokenPayload } from "./crypto";
+import { credentialMatches } from "./jwt";
+import { isSessionActive } from "./auth-store";
 import { hasPermission } from "./permissions";
 
 export const ERP_COOKIE_NAME = "shauoor_erp_token";
@@ -23,6 +25,7 @@ export async function getSessionUser(): Promise<ErpTokenPayload | null> {
         fullName: users.fullName,
         email: users.email,
         active: users.active,
+        passwordHash: users.passwordHash,
         roleId: users.roleId,
         roleName: roles.name,
         permissions: roles.permissions,
@@ -32,7 +35,7 @@ export async function getSessionUser(): Promise<ErpTokenPayload | null> {
       .where(eq(users.id, payload.userId))
       .limit(1);
 
-    if (!u || !u.active) return null;
+    if (!u || !u.active || !credentialMatches(payload.credentialStamp,u.passwordHash) || !(await isSessionActive(payload.sessionId,"erp",u.id))) return null;
 
     return {
       userId: u.id,
@@ -60,7 +63,7 @@ export async function requireAccess(
       ),
     };
   }
-  if (!hasPermission(user.permissions, module, action)) {
+  if ((["users","roles"].includes(module) && action !== "view" && !user.permissions.includes("*")) || !hasPermission(user.permissions, module, action)) {
     return {
       error: NextResponse.json(
         { error: `Permission denied: requires ${module}.${action}` },

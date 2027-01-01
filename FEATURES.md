@@ -1,3 +1,5 @@
+> **Release safety update (2027-01-01):** [PRODUCTION_READINESS.md](PRODUCTION_READINESS.md) supersedes automatic database initialization, demo credential, backup, and financial import instructions below. Use the explicit guarded provisioner and additive patch.
+
 # Shauoor Welfare Society — Complete Developed Features Documentation
 
 > **Full-Stack NGO Management, Transparency Portal & Double-Entry ERP**
@@ -37,12 +39,12 @@
 
 | Portal / Role | Login URL | Email | Password | Access Scope |
 |---|---|---|---|---|
-| **ERP Super Admin** | `/login` | `admin@shauoor.org` | `admin123` | Full unrestricted access (`*`) |
-| **ERP Finance & Accounts** | `/login` | `accounts@shauoor.org` | `acc123` | Accounting, Receipts, Disbursements, Vendors |
-| **ERP HR Manager** | `/login` | `hr@shauoor.org` | `hr123` | Employees, Attendance, Leaves, Payroll, Advances, Loans |
-| **ERP Field & CRM Officer** | `/login` | `field@shauoor.org` | `field123` | Field Missions, Donees, Campaigns, Leads, Media, Posts |
-| **Donor Impact Portal** | `/donor/login` | `donor@demo.org` | `donor123` | Personal receipts, supported donees, field impact media |
-| **Volunteer / Helper Portal** | `/volunteer/login` | `volunteer@demo.org` | `vol123` | Assigned missions, self-join, mobile result submission |
+| **ERP Super Admin** | `/login` | `admin@shauoor.org` | `[obsolete credential removed; set a unique password]` | Full unrestricted access (`*`) |
+| **ERP Finance & Accounts** | `/login` | `accounts@shauoor.org` | `[obsolete credential removed; set a unique password]` | Accounting, Receipts, Disbursements, Vendors |
+| **ERP HR Manager** | `/login` | `hr@shauoor.org` | `[obsolete credential removed; set a unique password]` | Employees, Attendance, Leaves, Payroll, Advances, Loans |
+| **ERP Field & CRM Officer** | `/login` | `field@shauoor.org` | `[obsolete credential removed; set a unique password]` | Field Missions, Donees, Campaigns, Leads, Media, Posts |
+| **Donor Impact Portal** | `/donor/login` | `donor@demo.org` | `[obsolete credential removed; set a unique password]` | Personal receipts, supported donees, field impact media |
+| **Volunteer / Helper Portal** | `/volunteer/login` | `volunteer@demo.org` | `[obsolete credential removed; set a unique password]` | Assigned missions, self-join, mobile result submission |
 
 ---
 

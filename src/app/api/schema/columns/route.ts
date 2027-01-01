@@ -62,7 +62,7 @@ export async function GET(req: NextRequest) {
       { headers: { "Cache-Control": "private, max-age=300" } }
     );
   } catch (err) {
-    console.error("GET schema columns error:", err);
+    console.error("GET schema columns error:");
     return NextResponse.json(
       { error: toUserMessage(err, "Failed to read the table definition.") },
       { status: 500 }

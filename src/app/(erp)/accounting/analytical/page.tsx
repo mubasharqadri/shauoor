@@ -9,8 +9,9 @@ import { formatNum } from "@/lib/exports";
 const COLORS = ["#065f46", "#d97706", "#0284c7", "#7c3aed", "#be123c", "#0f766e", "#475569"];
 
 export default function AnalyticalDistributionPage() {
-  const [from, setFrom] = useState("2025-01-01");
-  const [to, setTo] = useState("2026-12-31");
+  const year = new Date().getFullYear();
+  const [from, setFrom] = useState(`${year - 1}-01-01`);
+  const [to, setTo] = useState(`${year}-12-31`);
 
   const { data, isLoading } = useQuery({
     queryKey: ["analytical", from, to],
